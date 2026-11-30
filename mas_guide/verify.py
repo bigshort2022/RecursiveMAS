@@ -90,16 +90,18 @@ def verify(step_id, root, run=None):
     if not root.is_dir():
         raise StateError("invalid_root", f"--root {root} is not a directory")
     step = sl.STEPS[step_id]
-    details = check(root)
-    outputs = {path: _sha256(root / path) for path in step.expected_artifacts}
-    inputs = {}
-    # transfer runs `verify` on the Inference Host, which lacks its inputs (outer's outputs on
-    # the GPU Host); the Workstation records them in the transfer Receipt.
-    for dep in () if step_id == "transfer" else step.depends:
-        artifacts = sl.STEPS[dep].expected_artifacts
-        _require_files(root, artifacts, f"{step_id}'s input {dep}")
-        for path in artifacts:
-            inputs[f"{dep}:{path}"] = _sha256(root / path)
+    if step_id in evaluate.STEPS:
+        details, outputs, inputs = check(root)
+    else:
+        details = check(root)
+        outputs = {path: _sha256(root / path) for path in step.expected_artifacts}
+        inputs = {}
+        # Transfer runs on the Inference Host and lacks its inputs (GPU Host artifacts).
+        for dep in () if step_id == "transfer" else step.depends:
+            artifacts = sl.STEPS[dep].expected_artifacts
+            _require_files(root, artifacts, f"{step_id}'s input {dep}")
+            for path in artifacts:
+                inputs[f"{dep}:{path}"] = _sha256(root / path)
     return {
         "schema": RECEIPT_SCHEMA,
         "step": step_id,

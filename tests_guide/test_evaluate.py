@@ -168,7 +168,13 @@ class EvaluateTestCase(unittest.TestCase):
         self.bundle = self.tmp / "bundle" / "bundle.json"
         self.write(self.bundle, json.dumps({
             "schema": 1, "style": "sequential_light", "estimated_peak_bytes": PEAK,
-            "files": {},
+            "source": "reference",
+            "roles": {role: {"model": role, "revision": "pinned",
+                             "inner": f"{sl.BUNDLE_INNER_LINKS[role]}/{sl.LINK_WEIGHTS}"}
+                      for role in sl.ROLES},
+            "outer": {edge: f"{directory}/{sl.LINK_WEIGHTS}"
+                      for edge, directory in sl.BUNDLE_OUTER_LINKS.items()},
+            "files": {f"{role}/model.safetensors": sha(role.encode()) for role in sl.ROLES},
         }))
         self.set_parity(self.parity_evidence())
         self.math500 = self.tmp / "math500"
@@ -224,6 +230,20 @@ class EvaluateTestCase(unittest.TestCase):
         for _, name in sl.TRANSFER_FILES:
             self.write(self.root / sl.TRAINED_LINKS_DIR / name, name)
             manifest["trained_links"][name] = sha(name.encode())
+        selected = {
+            **{f"{sl.inner_save_dir(role)}/adapter.pt": manifest["roles"][role]["inner"]
+               for role in sl.ROLES},
+            **{f"{sl.OUTER_SAVE_DIR}/{edge}.pt": weights
+               for edge, weights in manifest["outer"].items()},
+        }
+        for name, weights in selected.items():
+            marker = (Path(weights).parent / "conversion.json").as_posix()
+            digest = sha(weights.encode())
+            atomic_json(path.parent / marker, {
+                "schema": 1, "source_sha256": manifest["trained_links"][name], "sha256": digest,
+            })
+            manifest["files"][weights] = digest
+            manifest["files"][marker] = sha((path.parent / marker).read_bytes())
         atomic_json(path, manifest)
         return path
 
@@ -429,6 +449,16 @@ class EvaluateRunTest(EvaluateTestCase):
         self.assertError("parity_gate", self.evaluate, fake=fake)
         self.assertEqual(fake.calls, [])
 
+    def test_inconsistent_answers_cannot_unlock_baseline(self):
+        evidence = self.parity_evidence()
+        evidence["problems"][0]["mlx_answer"] = "2"
+        self.set_parity(evidence)
+        self.assertError("parity_gate", self.evaluate, fake=FakeMLX(self.texts))
+
+    def test_overflowing_manifest_number_is_a_structured_error(self):
+        self.bundle.write_text('{"estimated_peak_bytes": 1024, "other": 1e400}')
+        self.assertError("invalid_bundle", self.evaluate)
+
     def test_math500_download_must_match_its_pinned_metadata(self):
         meta = self.math500 / ".cache/huggingface/download/test.jsonl.metadata"
         good = meta.read_text()
@@ -507,6 +537,37 @@ class EvaluateRunTest(EvaluateTestCase):
         name = next(iter(manifest["trained_links"]))
         self.write(self.root / sl.TRAINED_LINKS_DIR / name, "new transfer")
         self.assertError("bundle_mismatch", evaluate.evaluate, "evaluation", trained,
+                         self.math500, self.root, fake)
+        self.assertEqual(fake.calls, [])
+
+    def test_evaluation_rejects_a_manifest_attesting_to_the_wrong_artifacts(self):
+        self.evaluate()
+        trained = self.trained_bundle()
+        original = json.loads(trained.read_text())
+        path = next(k for k in original["trained_links"] if k.endswith("/adapter.pt"))
+        wrong_model = next(k for k in original["files"] if k.startswith("planner/"))
+        atomic_json(trained, {**original, "files": {**original["files"], wrong_model: "0" * 64}})
+        fake = FakeMLX(self.texts)
+        self.assertError("bundle_mismatch", evaluate.evaluate, "evaluation", trained,
+                         self.math500, self.root, fake)
+        copied = "different trained weights"
+        self.write(self.root / sl.TRAINED_LINKS_DIR / path, copied)
+        atomic_json(trained, {
+            **original, "trained_links": {**original["trained_links"], path: sha(copied.encode())},
+        })
+        self.assertError("bundle_mismatch", evaluate.evaluate, "evaluation", trained,
+                         self.math500, self.root, fake)
+        self.assertEqual(fake.calls, [])
+
+    def test_evaluation_rejects_a_partial_baseline_score(self):
+        self.evaluate()
+        trained = self.trained_bundle()
+        score = self.score("ito")
+        atomic_json(self.run_dir("ito") / "score.json", {
+            key: score[key] for key in ("bundle_id", "settings_hash", "set_hash", "n")
+        })
+        fake = FakeMLX(self.texts)
+        self.assertError("score_mismatch", evaluate.evaluate, "evaluation", trained,
                          self.math500, self.root, fake)
         self.assertEqual(fake.calls, [])
 
@@ -748,6 +809,24 @@ class CheckBaselineEndToEndTest(EvaluateTestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(out["sets"]["ito"]["baseline"]["correct"], 6)
         self.assertEqual(out["sets"]["ito"]["evaluation"]["correct"], 7)
+
+        # A semantically identical re-published score has a different Receipt hash.
+        baseline_path = self.run_dir("math500") / "score.json"
+        baseline_path.write_text(baseline_path.read_text() + "\n")
+        code, out = self.check()
+        self.assertEqual((code, out.get("stale")), (0, ["evaluation"]), out)
+        report_code, out = run_cli("report", "--state", str(self.path))
+        self.assertEqual(report_code, 0, out)
+        self.assertEqual(out["sets"]["ito"]["evaluation"]["status"], "stale")
+        self.assertIsNone(out["sets"]["ito"]["difference"])
+        code, out = self.check("evaluation")
+        self.assertEqual((code, out["error"]["code"]), (1, "inputs_mismatch"), out)
+        self.assertError("resume_mismatch", evaluate.evaluate, "evaluation", trained,
+                         self.math500, self.root, FakeMLX(trained_text))
+        shutil.rmtree(self.root / "guide_runs" / "evaluation")
+        evaluate.evaluate("evaluation", trained, self.math500, self.root, FakeMLX(trained_text))
+        code, out = self.check("evaluation")
+        self.assertEqual((code, out.get("status")), (0, "done"), out)
 
         name = next(iter(host_transfer["outputs"]))
         self.write(self.root / name, "another link")

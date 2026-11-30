@@ -6,7 +6,7 @@
 
 | Machine | What runs there | Setup |
 |---|---|---|
-| Workstation | Preflight, Quotes, Receipt storage, transfer, report | Python 3.12 and non-interactive SSH to the other hosts |
+| Workstation | Preflight, Quotes, Receipt storage, transfer, report | Python 3.12; non-interactive SSH and SFTP access to both remote hosts |
 | Inference Host | Smoke, Bundle conversion, Baseline, Evaluation | Apple Silicon; target M4 Pro Mac mini with 64 GB unified memory; separate inference and conversion environments |
 | GPU Host | Three Inner Loops, the Outer Loop, PyTorch parity reference and Compute Profiles | CUDA/BF16 GPU, training dependencies in `requirements.txt`, and working `nvidia-smi` |
 
@@ -19,7 +19,7 @@ uv venv --python 3.12 .venv-convert
 uv pip install --python .venv-convert/bin/python -r requirements-mlx.txt 'torch==2.14.0'
 ```
 
-Use `.venv/bin/python` for inference and `.venv-convert/bin/python` only for conversion. Install the Hugging Face `hf` CLI on hosts that fetch model files. Authenticate on those hosts if necessary; do not share tokens or put them into commands you log. On the GPU Host, create a Python 3.12 environment, install `requirements.txt` with a CUDA-enabled PyTorch build compatible with the driver, and run the training commands from the repo root. Preflight checks package imports, CUDA, disk space, and Hub access; it does not certify model quality.
+Use `.venv/bin/python` for inference and `.venv-convert/bin/python` only for conversion. Install the Hugging Face `hf` CLI on hosts that fetch model files. Authenticate before Preflight, even in Mac-only mode: the remote probes require valid credentials in non-interactive SSH sessions. Do not put tokens into guide state or logged commands. On the GPU Host, create a Python 3.12 environment, install `requirements.txt` with a CUDA-enabled PyTorch build compatible with the driver, and run the training commands from the repo root. Preflight checks package imports, CUDA, disk space, and Hub access; it does not certify model quality.
 
 ## Run the Steps
 
@@ -79,6 +79,8 @@ python -m mas_guide transfer
 
 `transfer` passes the ten expected files through the Workstation into `guide_runs/trained_links/` on the Inference Host, checking hashes against the GPU Receipts and recording its own Receipt. The critic Backbone identity is currently unresolved, so the critic Inner Loop, the Outer Loop, and the trained Bundle remain blocked. See [developer gates](#developer-gates).
 
+Do not start paid training until the critic Backbone is verified as identical. If the comparison finds differences, the current trained Bundle builder cannot complete Evaluation; changing the training Backbone alone does not unlock it.
+
 ### 4. Build the trained Bundle, evaluate, and report
 
 On the Inference Host:
@@ -100,9 +102,15 @@ python -m mas_guide report
 
 Evaluation requires the same Reference Bundle, pinned Evaluation Sets, and settings as the Baseline. The trained Bundle must match the verified transfer. `report` reads recorded Receipts. It gives each set's accuracy, `n`, Wilson 95% interval for each side, and the signed accuracy difference (trained minus Baseline). It gives **no verdict**; those intervals are for the separate accuracies, not for the paired difference. Both sides use greedy MLX with 3 Recursion Rounds, 32 latent steps, and a fixed chat-template date. They are not directly comparable to the paper's sampled PyTorch numbers ([ADR 0001](adr/0001-mlx-baseline-and-evaluation.md)).
 
+Evaluation records the exact Baseline score hashes and checks that the trained Bundle uses the Baseline Backbones and conversions of the transferred links. If either dependency changes, `report` may still show old scores, but it withholds the difference. Archive the previous Evaluation run directory and run it against the new inputs.
+
 ## Quotes
 
-On the Workstation, `python -m mas_guide quote` estimates the full training run; `python -m mas_guide quote inner_planner` estimates one GPU Step. The guide combines dated SkyPilot catalog Offers, measured Compute Profiles, and a dense-BF16 throughput table. It requires one GPU to fit: `1.10 × largest measured peak ≤ 0.94 × marketed VRAM`. Labels distinguish `measured` runtimes from `scaled` and `scaled_unverified` projections. Spot prices do not account for restarts: the Inner Loop can restart from saved weights, not optimizer state; the Outer Loop restarts from zero.
+On the Workstation, `python -m mas_guide quote` estimates the full training run; `python -m mas_guide quote inner_planner` estimates one GPU Step. The guide combines dated SkyPilot catalog Offers, measured Compute Profiles, and a dense-BF16 throughput table. It requires one GPU to fit: `1.10 × largest measured peak ≤ 0.94 × marketed VRAM`. Labels distinguish `measured` runtimes from `scaled` and `scaled_unverified` projections.
+
+Spot prices do not account for restarts. The rendered Inner Loop commands save only on completion by default. If you opt into intermediate weights with `--save_steps`, `--load_dir` restarts from those weights, not optimizer state. The Outer Loop always restarts from zero.
+
+Treat `total_on_demand` as a subtotal when `status` is `incomplete`: it excludes the Steps listed in `missing`. `spot_total` is null unless every GPU Step has a Spot Offer.
 
 Quotes do not reserve capacity, guarantee availability or price, or cover every marketplace. Modal's serverless products and Mithril's auction listings are excluded. Without a Compute Profile, the affected Step returns `no_compute_profile` rather than an invented cost. The checked-in profile table is currently empty.
 
@@ -116,7 +124,12 @@ Quotes do not reserve capacity, guarantee availability or price, or cover every 
 
 - **Critic Backbone.** An account authorized for [Llama 3.2 1B Instruct](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct) must download the pinned base snapshot and compare it with the critic in the Reference Checkpoint. On the Inference Host, use `python -m mas_guide.devtools.backbone_identity --role critic --reference /path/to/critic-reference --base /path/to/pinned-llama`. Record the source repo and revision for each side using the optional provenance flags, and update the [Backbone evidence](evidence/backbone-identity.json) and variant according to [Task 3](plans/2026-11-29-recursivemas-guide.md#task-3-backbone-identity-and-reference-checkpoint-mapping). Planner and solver identity were recorded; critic access was denied. Do not assume identity from matching dimensions.
 - **MLX parity.** On the Inference Host, run `.venv/bin/python -m mas_guide.devtools.parity commands --math500 math500/test.jsonl --bundle reference-bundle/bundle.json --out guide_runs/parity`. (Unlike `evaluate`, `parity` takes the file, not its directory.) Execute its `reference` action on the GPU Host under training Python and its `mlx` action on the Inference Host on the same local date. Copy `guide_runs/parity/reference.json` from the GPU Host to the path printed in `copy`. Execute the emitted compare command (`next`). Commit the evidence file only for an actual run. The Baseline requires a valid `docs/evidence/mlx-parity-sequential-light-math500.json`, at least 18 of 20 agreeing answers, and the matching Bundle ID. This evidence has not been produced.
+
+  The PyTorch reference action uses its own Hugging Face cache on the GPU Host. With a cold cache it downloads the four release snapshots and math500; provide Hub access and enough disk beyond the training files. Inspect the compare output's `pass` field. To retry, archive the old evidence and both hosts' parity outputs (including the reference log), then run both sides again on one local date.
+
 - **Compute Profiles.** On a 48 GB-class GPU and an 80 GB-class GPU, run the GPU Steps' pinned setups, then `python -m mas_guide.devtools.profile run --step inner_planner --out guide_runs/profile/GPU-inner_planner.json` (replace `GPU` with a unique GPU label). Repeat for `inner_critic` and `inner_solver` before `outer`. Each measurement runs 60 training samples and discards the first 10 as warmup for timing. Collect the JSON files on the Workstation, run `python -m mas_guide.devtools.profile merge --inputs guide_runs/profile/*.json --evidence docs/evidence/compute-profiles-DATE.json` (replace `DATE`), and commit the profile table and evidence. Measurements require real CUDA hardware; see [Task 5](plans/2026-11-29-recursivemas-guide.md#task-5-compute-profile-measurement).
+
+  If `nvidia-smi` index 0 is not Torch's CUDA device 0, pass the matching index with `--smi-index`.
 
 ## Troubleshooting
 
@@ -126,7 +139,7 @@ Quotes do not reserve capacity, guarantee availability or price, or cover every 
 | `ssh_failed`, `version_skew` | Check non-interactive SSH and the remote interpreter. Match the Workstation's committed guide code on the remote checkout. |
 | `role_blocked`, `parity_gate`, `no_compute_profile` | Satisfy the corresponding developer gate; the files are not interchangeable. |
 | `source_mismatch`, `set_mismatch`, `backbone_mismatch` | Rerun the pinned download/setup and retain its metadata; restore a changed Itô Set from the checkout. |
-| `bundle_mismatch` | Use the parity-qualified Reference Bundle and build the trained Bundle again from that Reference Bundle and the current transfer. |
+| `bundle_mismatch` | Use the parity-qualified Reference Bundle and rebuild the trained Bundle from it and the current transfer. Choose an unused `--out` directory, then use the new manifest for Evaluation. |
 | `incomplete_run`, `resume_mismatch` | Resume the same run if interrupted. Archive it before using different inputs or a different Bundle. |
 | `state_locked` | Let the current writer finish before running another state-changing command. |
 | `settings_changed` | Resume with the original checkout or use a new state and run directories for the new settings. |

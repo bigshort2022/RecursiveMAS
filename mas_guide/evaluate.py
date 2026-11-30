@@ -48,7 +48,7 @@ PROCESS_GRACE_S = 1800
 MLX_ENV = {"MLX_ENABLE_TF32": "0"}
 SOURCE_DIR = "source"  # the scored math500 file and its hf metadata, inside the set's run dir
 SCORE_SCHEMA = 1
-EVALUATION_MANIFEST = f"{sl.EVAL_RUNS_DIR}/evaluation/{sl.BUNDLE_MANIFEST}"
+BASELINE_MANIFEST = f"{sl.EVAL_RUNS_DIR}/baseline/{sl.BUNDLE_MANIFEST}"
 # The grader's entry in the MLX runtime identity (it decides the answer-retry stage there).
 GRADER_SOURCE = "inference/inference_utils/answer_grading.py"
 _TAIL = 2000  # characters of MLX output quoted in run_failed messages
@@ -67,7 +67,7 @@ def evaluate(step_id, bundle, math500_dir, root=WORKSTATION_REPO, run=None):
     root = Path(root).resolve()
     if not root.is_dir():
         raise StateError("invalid_root", f"--root {root} is not a directory")
-    baseline_id = _require_baseline(root) if step_id == "evaluation" else None
+    baseline = _require_baseline(root) if step_id == "evaluation" else None
     bundle = Path(bundle).resolve()
     manifest = _read_json(bundle, "invalid_bundle")
     peak = _bundle_peak(bundle, manifest)
@@ -75,7 +75,27 @@ def evaluate(step_id, bundle, math500_dir, root=WORKSTATION_REPO, run=None):
     if step_id == "baseline":
         _check_parity_bundle(bundle_id, check_parity(root))
     else:
-        _check_trained_bundle(root, manifest, baseline_id)
+        reference, baseline_id, baseline_inputs = baseline
+        links = _check_trained_bundle(root, manifest, baseline_id)
+        selected = _selected_links(manifest, reference)
+        conversions = {
+            marker: _read_bytes(bundle.parent / marker, "bundle_mismatch").decode(
+                "utf-8", errors="replace"
+            )
+            for marker in map(_marker, selected.values())
+        }
+        _check_conversions(manifest, links, selected, conversions)
+        path = root / sl.EVALUATION_PROVENANCE
+        provenance = {"bundle": manifest, "baseline_inputs": baseline_inputs,
+                      "conversions": conversions}
+        if path.exists():
+            if _read_json(path, "incomplete_run") != provenance:
+                raise StateError(
+                    "resume_mismatch", "Evaluation inputs changed; archive guide_runs/evaluation "
+                    "and start a fresh Evaluation"
+                )
+        else:
+            atomic_json(path, provenance)
     _stage_math500(Path(math500_dir).resolve(), root, step_id)
     # Every set is loaded before any run, so a bad set fails in seconds, not hours.
     sets = {name: load_set(name, root, step_id) for name in sl.EVAL_SETS}
@@ -83,8 +103,8 @@ def evaluate(step_id, bundle, math500_dir, root=WORKSTATION_REPO, run=None):
         name: _run_set(run, root, step_id, name, rows, set_hash, bundle, peak, bundle_id)
         for name, (rows, set_hash) in sets.items()
     }
-    if step_id == "evaluation":
-        atomic_json(root / EVALUATION_MANIFEST, manifest)
+    if step_id == "baseline":
+        atomic_json(root / BASELINE_MANIFEST, manifest)
     return {
         "step": step_id,
         "root": str(root),
@@ -96,18 +116,38 @@ def evaluate(step_id, bundle, math500_dir, root=WORKSTATION_REPO, run=None):
 
 
 def verify_scores(step_id, root):
-    """Re-derive each set's score from its full run's receipts; the Receipt's details.
-
-    Checks the parity gate (baseline), the set sources against their pinned hashes, that the
-    run used the set's exact input and the Evaluation settings, that every problem has a
-    receipt, that score.json equals the re-score under the run's grader, and that all sets
-    used one Bundle.
-    """
+    """The re-verified score details and exact output/input hashes for the host Receipt."""
     root = Path(root).resolve()
     parity_id = check_parity(root) if step_id == "baseline" else None
-    baseline_id = _require_baseline(root) if step_id == "evaluation" else None
+    baseline = _require_baseline(root) if step_id == "evaluation" else None
+    sets, bundle_id, outputs = _verified_scores(step_id, root)
+    inputs = {}
+    if step_id == "baseline":
+        _check_parity_bundle(bundle_id, parity_id)
+    else:
+        path = root / sl.EVALUATION_PROVENANCE
+        data = _read_bytes(path, "incomplete_run", "run `evaluate evaluation` first")
+        provenance = _parse_json(data, path, "incomplete_run")
+        manifest = provenance.get("bundle") if isinstance(provenance, dict) else None
+        if identity(manifest) != bundle_id:
+            raise StateError("bundle_mismatch", f"{path} does not match the Evaluation run's Bundle")
+        reference, baseline_id, baseline_inputs = baseline
+        if provenance.get("baseline_inputs") != baseline_inputs:
+            raise StateError("inputs_mismatch", "the Baseline changed; archive guide_runs/evaluation "
+                             "and run Evaluation again against the current Baseline")
+        links = _check_trained_bundle(root, manifest, baseline_id)
+        _check_conversions(manifest, links, _selected_links(manifest, reference),
+                           provenance.get("conversions"))
+        inputs = {**baseline_inputs,
+                  **{f"transfer:{sl.TRAINED_LINKS_DIR}/{name}": digest
+                     for name, digest in links.items()}}
+        outputs[sl.EVALUATION_PROVENANCE] = hashlib.sha256(data).hexdigest()
+    return {"sets": sets}, outputs, inputs
+
+
+def _verified_scores(step_id, root):
     first = f"run `evaluate {step_id}` first"
-    sets, bundles = {}, {}
+    sets, bundles, outputs = {}, {}, {}
     for name in sl.EVAL_SETS:
         base = root / run_dir(step_id, name)
         if not base.is_dir():
@@ -122,9 +162,13 @@ def verify_scores(step_id, root):
                 f"(set_hash {set_hash}); re-run `evaluate {step_id}`"
             ))
         run_hash, run_id, results = read_run(base / "full", rows, step_id)
-        stored = _read_json(base / "score.json", "incomplete_run", first)
+        relpath = sl.eval_score_path(step_id, name)
+        path = root / relpath
+        data = _read_bytes(path, "incomplete_run", first)
+        stored = _parse_json(data, path, "incomplete_run")
         expected = score(step_id, name, rows, set_hash, run_hash, run_id, results)
-        _check_score(base / "score.json", stored, expected)
+        _check_score(path, stored, expected)
+        outputs[relpath] = hashlib.sha256(data).hexdigest()
         bundles[name] = expected["bundle_id"]
         sets[name] = {
             key: expected[key]
@@ -137,16 +181,7 @@ def verify_scores(step_id, root):
             f"the Evaluation Sets of {step_id} were run on different Bundles ({shown}); "
             f"remove {sl.EVAL_RUNS_DIR}/{step_id} and re-run `evaluate {step_id}` with one Bundle"
         ))
-    bundle_id = next(iter(bundles.values()))
-    if step_id == "baseline":
-        _check_parity_bundle(bundle_id, parity_id)
-    else:
-        path = root / EVALUATION_MANIFEST
-        manifest = _read_json(path, "incomplete_run", first)
-        if identity(manifest) != bundle_id:
-            raise StateError("bundle_mismatch", f"{path} does not match the Evaluation run's Bundle")
-        _check_trained_bundle(root, manifest, baseline_id)
-    return {"sets": sets}
+    return sets, next(iter(bundles.values())), outputs
 
 
 def check_parity(root):
@@ -544,27 +579,16 @@ def _check_score(path, stored, expected):
 
 
 def _require_baseline(root):
-    """Return the one Reference Bundle ID used for the matching Baseline scores."""
-    bundle_ids = set()
-    wanted_settings = settings_hash()
-    for name in sl.EVAL_SETS:
-        path = root / sl.eval_score_path("baseline", name)
-        stored = _read_json(path, "no_baseline", "run `evaluate baseline` first")
-        found = stored.get("settings_hash") if isinstance(stored, dict) else None
-        if found != wanted_settings:
-            raise StateError("settings_mismatch", (
-                f"the Baseline {path} was scored under settings_hash {json.dumps(found)}, not "
-                f"the current {wanted_settings}; Evaluation must use the Baseline's settings"
-            ))
-        if stored.get("set_hash") != sl.EVAL_SETS[name]["sha256"]:
-            raise StateError("set_mismatch", f"{path} does not score the pinned {name} Evaluation Set")
-        bundle_id = stored.get("bundle_id")
-        if not isinstance(bundle_id, str) or not bundle_id:
-            raise StateError("bundle_mismatch", f"{path} does not identify a Reference Bundle")
-        bundle_ids.add(bundle_id)
-    if len(bundle_ids) != 1:
-        raise StateError("bundle_mismatch", "Baseline scores do not use the same Reference Bundle")
-    return bundle_ids.pop()
+    """Re-score both Baseline sets and return the bound Reference Bundle and file hashes."""
+    for path in sl.STEPS["baseline"].expected_artifacts:
+        if not (root / path).is_file():
+            raise StateError("no_baseline", f"{root / path} is missing; run `evaluate baseline` first")
+    _, bundle_id, outputs = _verified_scores("baseline", root)
+    path = root / BASELINE_MANIFEST
+    reference = _read_json(path, "no_baseline", "run `evaluate baseline` first")
+    if not isinstance(reference, dict) or identity(reference) != bundle_id:
+        raise StateError("bundle_mismatch", f"{path} does not match the Baseline run's Bundle")
+    return reference, bundle_id, {f"baseline:{path}": digest for path, digest in outputs.items()}
 
 
 def _check_trained_bundle(root, manifest, baseline_id):
@@ -585,6 +609,54 @@ def _check_trained_bundle(root, manifest, baseline_id):
             raise StateError("bundle_mismatch", (
                 f"{path} differs from the file used to build the trained Bundle; re-run `bundle trained`"
             ))
+    return recorded
+
+
+def _selected_links(trained, reference):
+    """Transfer source path -> selected Bundle weight path; require unchanged Backbones."""
+    expected_inner = {role: f"{path}/{sl.LINK_WEIGHTS}"
+                      for role, path in sl.BUNDLE_INNER_LINKS.items()}
+    expected_outer = {edge: f"{path}/{sl.LINK_WEIGHTS}"
+                      for edge, path in sl.BUNDLE_OUTER_LINKS.items()}
+    roles = trained.get("roles")
+    files, original = trained.get("files"), reference.get("files")
+    if (not isinstance(roles, dict) or set(roles) != set(sl.ROLES)
+            or roles != reference.get("roles") or not isinstance(files, dict)
+            or not isinstance(original, dict) or trained.get("outer") != expected_outer):
+        raise StateError("bundle_mismatch", "trained Bundle has a different Backbone or link layout")
+    for role, data in roles.items():
+        if (not isinstance(data, dict) or data.get("model") != role
+                or data.get("inner") != expected_inner[role]):
+            raise StateError("bundle_mismatch", f"unexpected trained Bundle layout for {role}")
+        prefix = f"{role}/"
+        if ({k: v for k, v in files.items() if k.startswith(prefix)}
+                != {k: v for k, v in original.items() if k.startswith(prefix)}):
+            raise StateError("bundle_mismatch", f"trained Bundle changes {role}'s Backbone files")
+    return {
+        **{f"{sl.inner_save_dir(role)}/adapter.pt": weights
+           for role, weights in expected_inner.items()},
+        **{f"{sl.OUTER_SAVE_DIR}/{edge}.pt": weights for edge, weights in expected_outer.items()},
+    }
+
+
+def _marker(weights):
+    return (Path(weights).parent / "conversion.json").as_posix()
+
+
+def _check_conversions(manifest, links, selected, records):
+    if not isinstance(records, dict) or set(records) != {_marker(p) for p in selected.values()}:
+        raise StateError("bundle_mismatch", "missing or unexpected trained link conversion records")
+    files = manifest["files"]
+    for source, weights in selected.items():
+        marker = _marker(weights)
+        raw = records[marker]
+        if (not isinstance(raw, str) or weights not in files
+                or hashlib.sha256(raw.encode()).hexdigest() != files.get(marker)):
+            raise StateError("bundle_mismatch", f"{marker} does not match the trained Bundle")
+        row = _parse_json(raw, marker, "bundle_mismatch")
+        if (not isinstance(row, dict) or row.get("source_sha256") != links[source]
+                or row.get("sha256") != files[weights]):
+            raise StateError("bundle_mismatch", f"{marker} does not link {weights} to {source}")
 
 
 def _bundle_peak(bundle, data):
@@ -600,13 +672,28 @@ def _bundle_peak(bundle, data):
 def _no_constant(name):
     raise ValueError(f"non-finite number {name}")
 
+def _finite_float(text):
+    value = float(text)
+    return value if math.isfinite(value) else _no_constant(text)
 
-def _read_json(path, code, hint=None):
-    """Strict JSON (no NaN or Infinity) from `path`; StateError(code) when missing or bad."""
+
+def _parse_json(data, path, code, hint=None):
+    try:
+        return json.loads(data, parse_constant=_no_constant, parse_float=_finite_float)
+    except ValueError as exc:
+        suffix = f"; {hint}" if hint else ""
+        raise StateError(code, f"{path} is not valid JSON: {exc}{suffix}") from None
+
+
+def _read_bytes(path, code, hint=None):
     hint = f"; {hint}" if hint else ""
     try:
-        return json.loads(path.read_text(encoding="utf-8"), parse_constant=_no_constant)
+        return path.read_bytes()
     except FileNotFoundError:
         raise StateError(code, f"{path} is missing{hint}") from None
-    except (OSError, ValueError) as exc:  # JSONDecodeError and UnicodeDecodeError included
-        raise StateError(code, f"{path} is not valid JSON: {exc}{hint}") from None
+    except OSError as exc:
+        raise StateError(code, f"cannot read {path}: {exc}{hint}") from None
+
+
+def _read_json(path, code, hint=None):
+    return _parse_json(_read_bytes(path, code, hint), path, code, hint)

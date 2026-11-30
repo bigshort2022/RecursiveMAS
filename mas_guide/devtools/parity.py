@@ -632,8 +632,8 @@ def validate_parity_evidence(data, where):
         for key in ("agree", "reference_correct", "mlx_correct"):
             if type(p[key]) is not bool:
                 bad(f"{at}.{key} must be a boolean")
-        if p["agree"] and (p["reference_answer"] is None or p["mlx_answer"] is None):
-            bad(f"{at}: a missing answer cannot agree")
+        if p["agree"] != answers_agree(p["reference_answer"], p["mlx_answer"]):
+            bad(f"{at}: agree does not match the extracted answers")
     agree_count = sum(p["agree"] for p in problems)
     if type(data["agree_count"]) is not int or data["agree_count"] != agree_count:
         bad(f"agree_count must be {agree_count}, the number of agreeing problems")

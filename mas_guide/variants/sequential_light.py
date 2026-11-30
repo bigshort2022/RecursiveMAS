@@ -156,6 +156,7 @@ EVAL_SETS = MappingProxyType({
 })
 # Baseline and Evaluation outputs: guide_runs/<step>/<set>/ under the Inference Host's repo.
 EVAL_RUNS_DIR = "guide_runs"
+EVALUATION_PROVENANCE = f"{EVAL_RUNS_DIR}/evaluation/provenance.json"
 # `recursive_mlx run --max-context` for Baseline and Evaluation (the Task 4 parity setting).
 EVAL_MAX_CONTEXT = 4096
 
@@ -473,7 +474,10 @@ STEPS = MappingProxyType({step.id: step for step in (
     Step(
         id="evaluation", backend="mlx", host_role="inference", depends=("transfer", "baseline"),
         render_command=_render_evaluation,
-        expected_artifacts=tuple(eval_score_path("evaluation", name) for name in EVAL_SETS),
+        expected_artifacts=(
+            *(eval_score_path("evaluation", name) for name in EVAL_SETS),
+            EVALUATION_PROVENANCE,
+        ),
     ),
 )})
 

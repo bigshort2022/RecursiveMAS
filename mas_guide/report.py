@@ -10,6 +10,7 @@ import math
 
 from .errors import StateError
 from .evaluate import GRADER_SOURCE
+from .steps import expected_inputs
 from .variants import sequential_light as sl
 
 Z95 = 1.959963984540054  # standard normal 97.5th percentile
@@ -43,15 +44,25 @@ def report(state):
         ))
     base_status, base_sets = recorded["baseline"]
     trained = recorded.get("evaluation")
-    warnings = _comparable(base_sets, trained[1]) if trained is not None else []
+    warnings = []
+    paired = trained is not None
+    if paired:
+        paired = state["steps"]["evaluation"]["receipt"]["inputs"] == expected_inputs(
+            state, "evaluation"
+        )
+        if paired:
+            warnings = _comparable(base_sets, trained[1])
+        else:
+            warnings.append("Evaluation inputs changed; historical scores shown without a difference")
     sets = {}
     for name, base in base_sets.items():
         entry = {"baseline": _side(base, base_status), "evaluation": None, "difference": None}
         if trained is not None:
             other = trained[1][name]
             entry["evaluation"] = _side(other, trained[0])
-            delta = other["correct"] / other["n"] - base["correct"] / base["n"]
-            entry["difference"] = f"{delta:+.4f}"
+            if paired:
+                delta = other["correct"] / other["n"] - base["correct"] / base["n"]
+                entry["difference"] = f"{delta:+.4f}"
         sets[name] = entry
     return {"note": NOTE, "sets": sets, "warnings": warnings}
 

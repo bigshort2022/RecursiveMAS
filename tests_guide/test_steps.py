@@ -117,6 +117,7 @@ class StepTableTest(unittest.TestCase):
 
         self.assertEqual(sl.STEPS["evaluation"].expected_artifacts, (
             "guide_runs/evaluation/math500/score.json", "guide_runs/evaluation/ito/score.json",
+            "guide_runs/evaluation/provenance.json",
         ))
 
     def test_transfer_artifacts_are_the_trained_links_on_the_inference_host(self):

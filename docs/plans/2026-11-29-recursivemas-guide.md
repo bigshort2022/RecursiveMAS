@@ -257,6 +257,7 @@ These tasks produce evidence that ships in the repo. Users never re-run them.
   - `bundle trained --reference <bundle.json> --links <inference repo>/guide_runs/trained_links --out DIR --conversion-python PY` first does the cheap checks (every transferred file present; link configs parse; `ln_res_adapter`/`outer_ln_res_adapter` layouts; outer dims from `outer_adapter_config.json` `outer_XY_in_dim/out_dim` against the reference models' `hidden_size`), then validates the Reference Bundle (`validate_bundle`, `source: reference`, pinned revisions), hardlinks or copies its model dirs and re-hashes them, converts the six trained links (inner dims = `hidden_size`), and writes a manifest with `source: trained`, `reference_bundle_id` and the transferred files' sha256 (`trained_links`). It shares staging, `inspect` and atomic publish with `bundle reference`.
   - A role whose identity is not `identical` is refused (`role_blocked`): today the critic, so no trained Bundle can be built until its Task 3 comparison is done.
 - [x] Evaluation runs the same canary + full flow as Baseline. It requires the current settings and pinned Evaluation Sets, binds the trained Bundle to both Baseline scores and the transferred links, and rechecks these relationships when verifying the two scores. The Workstation accepts the resulting Receipt only against its recorded transfer and Baseline output hashes.
+  - Evaluation re-scores both Baseline outputs, binds their exact hashes in `guide_runs/evaluation/provenance.json`, and checks each selected link's conversion record against the transferred source and loaded target hashes. Reports omit differences when the stored Evaluation no longer matches the current dependency Receipts.
 - [x] The report gives, per Evaluation Set: Baseline accuracy, trained accuracy, the difference, n, and a Wilson 95% interval for each. It contains no pass/fail verdict. Dependency, port-version and non-grader source drift are warnings, not verdicts.
 - [ ] Verify this workflow with real trained artifacts after the critic Backbone and GPU/MLX parity gates are satisfied.
 
@@ -295,7 +296,7 @@ These tasks produce evidence that ships in the repo. Users never re-run them.
 
 ## Validation
 
-- [x] `python -m unittest discover -s tests_guide` ran 493 tests (3 optional skips) on the Workstation in a Python 3.12 environment with SymPy and NumPy but without PyTorch or MLX.
+- [x] `python -m unittest discover -s tests_guide` passes on the Workstation in a Python 3.12 environment with SymPy and NumPy but without PyTorch or MLX.
 - [ ] End-to-end dry run in Mac-only mode: `preflight` → `smoke` on the mini, with state written and the Receipt stored.
 - [ ] End-to-end real run on one rented GPU: all Steps reach `done`, the report shows the Baseline and Evaluation accuracies for both Evaluation Sets, and the whole-run Quote is recorded next to the actual rental cost entered by the user.
 
