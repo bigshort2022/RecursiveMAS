@@ -7,17 +7,14 @@ Subcommands (`python -m mas_guide.devtools.parity <cmd>`; one JSON object on std
 `{"error": {"code", "message"}}` and exit 1 on failure, exit 2 on usage errors):
 
 - `commands --math500 <test.jsonl> --bundle <bundle.json> --out <dir>` (Inference Host):
-  checks `test.jsonl` against its `hf download` metadata (pinned MATH500_REVISION), writes
-  `<dir>/parity_input.json` (the first 20 rows in file order as `{id: unique_id, question:
-  problem}`) and prints the reference command (GPU Host), the MLX command (Inference Host)
-  and the `compare` command. The reference runner selects the same rows: it loads
-  `HuggingFaceH4/MATH-500` split `test`, does not shuffle (no `--shuffle`), takes
-  `ds.select(range(num_samples))` and reads the `problem` column
-  (`inference/inference_utils/inference_mas.py` ~374-406). It loads the dataset from the
-  Hub's default branch, not the pinned revision; `compare` therefore checks every
-  reference question and gold answer against the pinned file.
-- `reference [--root <repo>] --out <reference.json>` (GPU Host, reference torch Python,
-  run from the repo root): runs `inference/run.py` REFERENCE_ARGS in-process and records
+  checks the pinned MATH-500 file, writes `<dir>/parity_input.json` (the first 20 rows
+  in file order as `{id: unique_id, question: problem}`), and prints the CUDA reference,
+  MLX and compare commands.
+- `reference --sources <dir> --math500 <test.jsonl> --out <reference.json> [--root <repo>]
+  [--dry-run]` (GPU Host, PyTorch Python): validates the four pinned local snapshots
+  and the same dataset file before importing the runner. Dry run exits after verification
+  without loading a model or writing artifacts. Otherwise it executes `inference/run.py`
+  with local checkpoint overrides and records
   the solver's raw final output per problem. Needed because `run.py` forwards
   `--result_jsonl` only for the deliberation family (sequential runs write nothing), and
   the `result_jsonl` record has only the runner's own extracted answer, not the raw text.
@@ -38,7 +35,8 @@ Evidence schema (PARITY_EVIDENCE; `load_parity_evidence` validates it exactly):
     {"schema": 1, "gate": "mlx_parity", "variant": "sequential_light", "dataset": "math500",
      "dataset_revision": MATH500_REVISION, "n": 20, "threshold": 18,
      "agree_count": int, "pass": agree_count >= threshold,
-     "reference": {"accuracy": float in [0, 1], "env": {...}, "dates": ["YYYY-MM-DD", ...]},
+     "reference": {"accuracy": float in [0, 1], "env": {...}, "inputs": {...},
+                   "dates": ["YYYY-MM-DD", ...]},
      "mlx": {"accuracy": float in [0, 1], "env": {...}, "bundle_id": sha256 hex,
              "run_hash": sha256 hex, "dates": ["YYYY-MM-DD", ...]},
      "problems": [{"id": unique_id, "gold": str, "reference_answer": str | null,
@@ -91,11 +89,14 @@ REFERENCE_FILE = "reference.json"
 MLX_DIR = "mlx"
 # Repo-relative output of `reference` on the GPU Host.
 REFERENCE_OUT = f"guide_runs/parity/{REFERENCE_FILE}"
+REFERENCE_SOURCES_DIR = "guide_runs/parity/reference-sources"
+REFERENCE_MATH500 = "guide_runs/parity/math500/test.jsonl"
 # inference/run.py arguments; run.py applies the release settings for the rest (3 rounds,
 # latent length 32, seed 42, 1000 new tokens, --ans answer retry). Batch size 1 matches MLX.
 REFERENCE_ARGS = (
     "--style", VARIANT, "--dataset", DATASET, "--do_sample", "0",
     "--num_samples", str(N), "--batch_size", "1",
+    "--device", "cuda", "--trust_remote_code", "0",
 )
 REFERENCE_KIND = "mlx_parity_reference"
 MLX_LIMITS = {
@@ -110,13 +111,14 @@ _EVIDENCE_KEYS = {
     "schema", "gate", "variant", "dataset", "dataset_revision", "n", "threshold",
     "agree_count", "pass", "reference", "mlx", "problems", "created_at",
 }
-_REFERENCE_KEYS = {"accuracy", "env", "dates"}
+_REFERENCE_KEYS = {"accuracy", "env", "inputs", "dates"}
 _MLX_KEYS = {"accuracy", "env", "bundle_id", "run_hash", "dates"}
 _PROBLEM_KEYS = {
     "id", "gold", "reference_answer", "mlx_answer", "agree", "reference_correct",
     "mlx_correct",
 }
-_REFERENCE_FILE_KEYS = {"schema", "kind", "argv", "started_at", "ended_at", "env", "samples"}
+_REFERENCE_FILE_KEYS = {"schema", "kind", "argv", "started_at", "ended_at", "env", "inputs",
+                        "samples"}
 _SAMPLE_KEYS = {
     "sample_idx", "question", "gold_answer_raw", "raw_output", "pred_answer_parsed", "correct",
 }
@@ -221,7 +223,9 @@ def commands(math500, bundle, out, gpu_python="python", mlx_python=None, timeout
     ])
     reference_cmd = command(
         "gpu", None,
-        [gpu_python, "-m", "mas_guide.devtools.parity", "reference", "--out", REFERENCE_OUT],
+        [gpu_python, "-m", "mas_guide.devtools.parity", "reference",
+         "--sources", REFERENCE_SOURCES_DIR, "--math500", REFERENCE_MATH500,
+         "--out", REFERENCE_OUT],
     )
     compare_cmd = command("inference", repo, [
         python, "-m", "mas_guide.devtools.parity", "compare",
@@ -249,8 +253,36 @@ def commands(math500, bundle, out, gpu_python="python", mlx_python=None, timeout
 # ---- reference (GPU Host) -----------------------------------------------------------------
 
 
-def reference(out, root):
-    """Run the reference runner in-process and record each problem's raw solver output."""
+def _reference_inputs():
+    return {
+        "math500": {key: MATH500[key] for key in ("repo", "revision", "sha256")},
+        "checkpoints": {
+            label: {"repo": pinned.repo, "revision": pinned.revision}
+            for label, pinned in sl.REFERENCE_REPOS.items()
+        },
+    }
+
+
+def _checkpoint_overrides(sources):
+    sources = Path(sources).resolve()
+    overrides = []
+    for label, pinned in sl.REFERENCE_REPOS.items():
+        subdir, required = sl.REFERENCE_SOURCES[label]
+        path = sources / subdir
+        problems, verified = hfmeta.check_snapshot(path, required, pinned, subdir)
+        extras = set(verified) - set(required)
+        if extras:
+            problems.append(f"{subdir}: unexpected files: {', '.join(sorted(extras))}")
+        if problems:
+            raise StateError("source_mismatch", "; ".join(problems) + (
+                "; use a clean directory and the pinned `bundle reference-downloads` commands"
+            ))
+        overrides.extend(("--ckpt_override", f"{subdir}={path}"))
+    return overrides
+
+
+def reference(out, root, *, sources, math500, dry_run=False):
+    """Run the reference using local, verified checkpoint and evaluation inputs."""
     out = Path(out)
     refuse_existing(out)
     root = Path(root).resolve()
@@ -259,6 +291,12 @@ def reference(out, root):
         raise StateError("not_a_repo", f"{run_py} does not exist; pass --root <repo>")
     log_path = out.with_suffix(".log")
     refuse_existing(log_path)
+    rows = load_math500(math500)
+    actual_argv = ["inference/run.py", *REFERENCE_ARGS, *_checkpoint_overrides(sources)]
+    inputs = _reference_inputs()
+    if dry_run:
+        return {"status": "planned", "argv": actual_argv, "inputs": inputs,
+                "input_id": identity(parity_input(rows)), "n": len(rows)}
     out.parent.mkdir(parents=True, exist_ok=True)
     inference_dir = str(root / "inference")
     calls = []
@@ -268,13 +306,23 @@ def reference(out, root):
         result_jsonl = Path(tmp) / "result.jsonl"
         try:
             sys.path.insert(0, inference_dir)
-            sys.argv = ["inference/run.py", *REFERENCE_ARGS]
+            sys.argv = actual_argv.copy()
             spec = importlib.util.spec_from_file_location("_parity_reference_run", run_py)
             runner = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(runner)
             inference_mas = runner.inference_mas
             original_compare = inference_mas.compare_answers
             original_run_module = runner.run_module
+            original_load = inference_mas.load_eval_questions_and_answers
+
+            def load_pinned_questions(*, dataset, dataset_split, num_samples, shuffle,
+                                      return_metadata, **_):
+                if (dataset, dataset_split, num_samples, shuffle, return_metadata) != (
+                    DATASET, "test", N, False, True
+                ):
+                    raise StateError("reference_mismatch", "unexpected reference dataset settings")
+                return (MATH500["repo"], [row["question"] for row in rows],
+                        [row["answer"] for row in rows], None)
 
             def recording_compare(gold_text, pred_text, *args, **kwargs):
                 result = original_compare(gold_text, pred_text, *args, **kwargs)
@@ -287,8 +335,10 @@ def reference(out, root):
                 return result
 
             restore += [(inference_mas, "compare_answers", original_compare),
+                        (inference_mas, "load_eval_questions_and_answers", original_load),
                         (runner, "run_module", original_run_module)]
             inference_mas.compare_answers = recording_compare
+            inference_mas.load_eval_questions_and_answers = load_pinned_questions
             runner.run_module = run_module_with_results
             started_at = _local_now()
             code = runner.main()
@@ -306,6 +356,7 @@ def reference(out, root):
             sys.argv = old_argv
             sys.path[:] = old_path
     samples = _join_calls(records, calls)
+    _check_reference_rows(samples, rows)
     doc = {
         "schema": SCHEMA,
         "kind": REFERENCE_KIND,
@@ -313,6 +364,7 @@ def reference(out, root):
         "started_at": started_at,
         "ended_at": ended_at,
         "env": _reference_env(),
+        "inputs": inputs,
         "samples": samples,
     }
     # The transcript gets its final name only together with the output, so a failed run
@@ -461,6 +513,7 @@ def compare(reference_path, mlx_dir, math500, out, reference_env=None, now=None)
         "reference": {
             "accuracy": sum(p["reference_correct"] for p in problems) / N,
             "env": {**ref["env"], **(reference_env or {})},
+            "inputs": ref["inputs"],
             "dates": ref_dates,
         },
         "mlx": {
@@ -489,12 +542,21 @@ def _load_reference(path, rows):
         bad(f"is not a schema {SCHEMA} {REFERENCE_KIND} file")
     if doc["argv"] != ["inference/run.py", *REFERENCE_ARGS]:
         bad(f"ran {doc['argv']!r}, not the pre-registered reference arguments")
+    if doc["inputs"] != _reference_inputs():
+        bad("checkpoint or MATH-500 input provenance differs from the registered pins")
     for key in ("started_at", "ended_at"):
         if _aware(doc[key]) is None:
             bad(f"{key} must be an ISO-8601 time with a UTC offset")
     if not isinstance(doc["env"], dict):
         bad("env must be an object")
-    samples = doc["samples"]
+    _check_reference_rows(doc["samples"], rows, path)
+    return doc
+
+
+def _check_reference_rows(samples, rows, path="reference"):
+    def bad(message):
+        raise StateError("invalid_reference", f"{path}: {message}")
+
     if not isinstance(samples, list) or len(samples) != N:
         bad(f"samples must hold {N} problems")
     for i, (sample, row) in enumerate(zip(samples, rows)):
@@ -506,13 +568,12 @@ def _load_reference(path, rows):
             raise StateError(
                 "misaligned",
                 f"reference problem {i} is not math500 row {i} ({row['id']}): the questions "
-                "differ (did the reference load another dataset revision?)",
+                "differ from the pinned input",
             )
         if sample["gold_answer_raw"] != row["answer"]:
             raise StateError(
                 "misaligned", f"reference problem {i} ({row['id']}) has another gold answer"
             )
-    return doc
 
 
 def _load_mlx(directory, rows):
@@ -648,6 +709,8 @@ def validate_parity_evidence(data, where):
             bad(f"{side}.accuracy must be {accuracy}, the share of {correct_key} problems")
         if not isinstance(block["env"], dict):
             bad(f"{side}.env must be an object")
+        if side == "reference" and block["inputs"] != _reference_inputs():
+            bad("reference.inputs must match the pinned checkpoints and MATH-500 file")
         dates = block["dates"]
         if not (isinstance(dates, list) and dates
                 and all(isinstance(d, str) and _DATE.fullmatch(d) for d in dates)):
@@ -694,10 +757,14 @@ def parser():
     c.add_argument("--timeout-s", type=int)
     c.set_defaults(handler=lambda a: commands(
         a.math500, a.bundle, a.out, a.gpu_python, a.mlx_python, a.timeout_s))
-    r = sub.add_parser("reference", help="run the reference runner (GPU Host)")
+    r = sub.add_parser("reference", help="verify local inputs and run the reference (GPU Host)")
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--root", type=Path, default=Path.cwd())
-    r.set_defaults(handler=lambda a: reference(a.out, a.root))
+    r.add_argument("--sources", required=True, type=Path)
+    r.add_argument("--math500", required=True, type=Path)
+    r.add_argument("--dry-run", action="store_true", help="Verify inputs without running PyTorch.")
+    r.set_defaults(handler=lambda a: reference(
+        a.out, a.root, sources=a.sources, math500=a.math500, dry_run=a.dry_run))
     m = sub.add_parser("compare", help="compare both runs and write the evidence")
     m.add_argument("--reference", type=Path, required=True)
     m.add_argument("--mlx", type=Path, required=True)

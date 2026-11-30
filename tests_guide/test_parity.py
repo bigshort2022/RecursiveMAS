@@ -18,6 +18,7 @@ from unittest import mock
 from mas_guide.devtools import parity
 from mas_guide.errors import StateError
 from recursive_mlx.results import identity
+from tests_guide.test_bundles import make_sources
 
 N = parity.N
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +54,8 @@ def write_reference(path, rows, outputs, started_at=TODAY, ended_at=TODAY, **cha
     doc = {"schema": 1, "kind": parity.REFERENCE_KIND,
            "argv": ["inference/run.py", *parity.REFERENCE_ARGS],
            "started_at": started_at, "ended_at": ended_at,
-           "env": {"torch": "2.6.0", "cuda": "12.4"}, "samples": samples}
+           "env": {"torch": "2.6.0", "cuda": "12.4"},
+           "inputs": parity._reference_inputs(), "samples": samples}
     doc.update(changes)
     path.write_text(json.dumps(doc), encoding="utf-8")
     return doc
@@ -124,6 +126,7 @@ class CompareTest(ParityCase):
         self.assertEqual(evidence["mlx"]["bundle_id"], "b" * 64)
         self.assertEqual(evidence["reference"]["env"],
                          {"torch": "2.6.0", "cuda": "12.4", "driver": "550.54"})
+        self.assertEqual(evidence["reference"]["inputs"], parity._reference_inputs())
         self.assertEqual(evidence["mlx"]["env"]["dependencies"], {"mlx": "0.29"})
         first = evidence["problems"][0]
         self.assertEqual(first, {
@@ -174,6 +177,13 @@ class CompareTest(ParityCase):
             self.compare()
         self.assertEqual(ctx.exception.code, "output_exists")
         self.assertEqual(self.out.read_text(), "{}")
+
+    def test_reference_with_different_checkpoint_revision_is_refused(self):
+        self.fixture()
+        doc = json.loads(self.ref.read_text())
+        doc["inputs"]["checkpoints"]["solver"]["revision"] = "0" * 40
+        self.ref.write_text(json.dumps(doc))
+        self.assert_refused("invalid_reference")
 
     def test_reference_question_misaligned_refused(self):
         self.fixture()
@@ -346,8 +356,9 @@ class CommandsTest(ParityCase):
         self.assertEqual(flags["--timeout-s"], str(N * parity.PER_SAMPLE_TIMEOUT_S))
         self.assertEqual(mlx[-1], "--allow-unqualified")
         self.assertEqual(out["reference"]["argv"], [
-            "/opt/py", "-m", "mas_guide.devtools.parity", "reference", "--out",
-            parity.REFERENCE_OUT,
+            "/opt/py", "-m", "mas_guide.devtools.parity", "reference",
+            "--sources", parity.REFERENCE_SOURCES_DIR,
+            "--math500", parity.REFERENCE_MATH500, "--out", parity.REFERENCE_OUT,
         ])
         self.assertEqual(out["reference"]["host"], "gpu")
         self.assertIn("compare", out["next"]["argv"])
@@ -434,6 +445,9 @@ FAKE_MAS = textwrap.dedent('''
     """Stand-in for inference_utils.inference_mas: compare_answers once per problem."""
     import json, pathlib, sys
 
+    def load_eval_questions_and_answers(**kwargs):
+        raise AssertionError("must not load an unpinned dataset")
+
     def compare_answers(gold_text, pred_text, dataset_name="x"):
         pred = pred_text.split("boxed{")[-1].rstrip("}") if "boxed{" in pred_text else None
         return gold_text, pred, pred == gold_text, "", ""
@@ -441,12 +455,15 @@ FAKE_MAS = textwrap.dedent('''
     def main():
         args = sys.argv[1:]
         path = args[args.index("--result_jsonl") + 1] if "--result_jsonl" in args else ""
-        n = int(args[args.index("--num_samples") + 1])
+        dataset, questions, answers, metadata = load_eval_questions_and_answers(
+            dataset="math500", dataset_split="test", num_samples=20,
+            shuffle=False, return_metadata=True)
+        assert dataset == "HuggingFaceH4/MATH-500" and metadata is None
         records = []
-        for i in range(n):
+        for i, (question, answer) in enumerate(zip(questions, answers)):
             out = "work \\\\boxed{%d}" % (i if i != 3 else 99)
-            gold, pred, ok, _, _ = compare_answers(str(i), out, dataset_name="m")
-            records.append({"sample_idx": i, "question": "Q%d" % i, "gold_answer_raw": str(i),
+            gold, pred, ok, _, _ = compare_answers(answer, out, dataset_name="m")
+            records.append({"sample_idx": i, "question": question, "gold_answer_raw": answer,
                             "gold_answer_parsed": gold, "pred_answer_parsed": pred,
                             "correct": ok})
         print("Sample logs")
@@ -478,6 +495,9 @@ FAKE_RUN_PY = textwrap.dedent('''
 
     def main():
         assert "--do_sample" in sys.argv
+        overrides = [arg for flag, arg in zip(sys.argv, sys.argv[1:]) if flag == "--ckpt_override"]
+        assert {x.split("=", 1)[0] for x in overrides} == {"planner", "critic", "solver", "outer"}
+        assert all(__import__("pathlib").Path(x.split("=", 1)[1]).is_dir() for x in overrides)
         print("[run] style=sequential_light")
         # Like the real run.py: the sequential CLI carries no --result_jsonl.
         run_module(inference_mas, ["--num_samples", sys.argv[sys.argv.index("--num_samples") + 1]])
@@ -496,14 +516,25 @@ class ReferenceRunTest(unittest.TestCase):
         (self.root / "inference" / "run.py").write_text(FAKE_RUN_PY)
         (self.root / "inference" / "fake_mas.py").write_text(FAKE_MAS)
         self.out = self.root / "guide_runs" / "parity" / "reference.json"
+        self.sources = self.root / "sources"
+        make_sources(self.sources)
+        data_dir = self.root / "math500"
+        data_dir.mkdir()
+        self.math500 = write_math500(data_dir)
+        patcher = mock.patch.object(parity, "MATH500", {
+            **parity.MATH500, "sha256": hashlib.sha256(self.math500.read_bytes()).hexdigest(),
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         sys.modules.pop("fake_mas", None)
         self.tmp.cleanup()
 
-    def reference(self):
+    def reference(self, *, dry_run=False):
         with contextlib.redirect_stderr(io.StringIO()):
-            return parity.reference(self.out, self.root)
+            return parity.reference(self.out, self.root, sources=self.sources,
+                                    math500=self.math500, dry_run=dry_run)
 
     def test_records_raw_outputs_and_restores_process_state(self):
         argv, path = list(sys.argv), list(sys.path)
@@ -519,7 +550,7 @@ class ReferenceRunTest(unittest.TestCase):
         doc = json.loads(self.out.read_text())
         self.assertEqual(doc["argv"], ["inference/run.py", *parity.REFERENCE_ARGS])
         self.assertEqual(doc["samples"][3], {
-            "sample_idx": 3, "question": "Q3", "gold_answer_raw": "3",
+            "sample_idx": 3, "question": "What is 3 + 0?", "gold_answer_raw": "3",
             "raw_output": "work \\boxed{99}", "pred_answer_parsed": "99", "correct": False,
         })
         self.assertIn("python", doc["env"])
@@ -529,6 +560,29 @@ class ReferenceRunTest(unittest.TestCase):
         with self.assertRaises(StateError) as ctx:
             self.reference()
         self.assertEqual(ctx.exception.code, "output_exists")
+
+    def test_dry_run_validates_inputs_without_importing_runner(self):
+        (self.root / "inference" / "run.py").write_text("raise AssertionError('must not import')")
+        report = self.reference(dry_run=True)
+        self.assertEqual(report["status"], "planned")
+        self.assertEqual(report["inputs"]["math500"]["sha256"],
+                         hashlib.sha256(self.math500.read_bytes()).hexdigest())
+        self.assertFalse(self.out.parent.exists())
+
+    def test_tampered_snapshot_refused_before_import(self):
+        (self.sources / "critic" / "model.safetensors").write_text("tampered")
+        with self.assertRaises(StateError) as ctx:
+            self.reference()
+        self.assertEqual(ctx.exception.code, "source_mismatch")
+        self.assertIn("critic/model.safetensors", ctx.exception.message)
+        self.assertNotIn("fake_mas", sys.modules)
+
+    def test_unpinned_dataset_refused_before_import(self):
+        self.math500.write_bytes(self.math500.read_bytes() + b"\n")
+        with self.assertRaises(StateError) as ctx:
+            self.reference()
+        self.assertEqual(ctx.exception.code, "dataset_mismatch")
+        self.assertNotIn("fake_mas", sys.modules)
 
     def test_failed_run_leaves_nothing_and_can_be_retried(self):
         flag = self.root / "inference" / "fail"

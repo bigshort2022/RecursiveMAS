@@ -16,6 +16,7 @@ from recursive_mlx.results import Receipts, atomic_json, identity
 
 from mas_guide import cli, evaluate, hosts, steps, verify
 from mas_guide import state as st
+from mas_guide.devtools import parity
 from mas_guide.errors import StateError
 from mas_guide.state import settings_hash
 from mas_guide.variants import sequential_light as sl
@@ -201,7 +202,8 @@ class EvaluateTestCase(unittest.TestCase):
             "dataset": "math500", "dataset_revision": MATH500["revision"],
             "n": 20, "threshold": 18, "agree_count": 20, "pass": True,
             "created_at": "2026-11-29T10:00:00+00:00",
-            "reference": {"env": {}, "dates": ["2026-11-29"], "accuracy": 1.0},
+            "reference": {"env": {}, "inputs": parity._reference_inputs(),
+                          "dates": ["2026-11-29"], "accuracy": 1.0},
             "mlx": {
                 "env": {}, "dates": ["2026-11-29"], "accuracy": 1.0,
                 "bundle_id": bundle_id or identity(json.loads(self.bundle.read_text())),
