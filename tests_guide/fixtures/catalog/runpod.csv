@@ -1,0 +1,9 @@
+InstanceType,AcceleratorName,AcceleratorCount,vCPUs,MemoryGiB,Region,SpotPrice,Price,AvailabilityZone,GpuInfo
+1x_A100-80GB_SECURE,A100-80GB,1.0,8.0,117.0,IN,,1.79,AP-IN-1,"{'Gpus': [{'Name': 'A100 PCIe', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 80}"
+1x_A100-80GB_SECURE,A100-80GB,1.0,8.0,117.0,IN,,1.79,AP-IN-2,"{'Gpus': [{'Name': 'A100 PCIe', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 80}"
+1x_A100-80GB_SECURE,A100-80GB,1.0,8.0,117.0,JP,,1.79,AP-JP-1,"{'Gpus': [{'Name': 'A100 PCIe', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 80}"
+1x_A100-80GB-SXM_SECURE,A100-80GB-SXM,1.0,16.0,117.0,IN,,1.79,AP-IN-1,"{'Gpus': [{'Name': 'A100 SXM', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 80}"
+2x_A100-80GB_SECURE,A100-80GB,2.0,16.0,234.0,IN,,3.58,AP-IN-1,"{'Gpus': [{'Name': 'A100 PCIe', 'Manufacturer': 'Nvidia', 'Count': 2, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 160}"
+1x_MI300X_SECURE,MI300X,1.0,24.0,283.0,IN,,2.39,AP-IN-1,"{'Gpus': [{'Name': 'MI300X', 'Manufacturer': 'AMD', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 192}}], 'TotalGpuMemoryInMiB': 192}"
+1x_H100_SECURE,H100,1.0,16.0,176.0,IN,,2.89,AP-IN-1,"{'Gpus': [{'Name': 'H100 PCIe', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 80}}], 'TotalGpuMemoryInMiB': 80}"
+1x_PRO-6000-MIG-24GB_SECURE,PRO-6000-MIG-24GB,1.0,8.0,47.0,IN,,0.69,AP-IN-1,"{'Gpus': [{'Name': 'PRO 6000 MIG 24GB', 'Manufacturer': 'Nvidia', 'Count': 1, 'MemoryInfo': {'SizeInMiB': 24}}], 'TotalGpuMemoryInMiB': 24}"

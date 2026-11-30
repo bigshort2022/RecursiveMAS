@@ -2,7 +2,19 @@
 
 from dataclasses import dataclass
 import math
+import re
 import time
+
+_CHAT_DATE = re.compile(
+    r"(0[1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4}"
+)
+
+
+def chat_date(text):
+    """A chat-template date_string in the Llama-3.x form "DD Mon YYYY", e.g. "26 Jul 2024"."""
+    if not isinstance(text, str) or not _CHAT_DATE.fullmatch(text):
+        raise ValueError('chat date must look like "26 Jul 2024"')
+    return text
 
 
 class Cancelled(RuntimeError):

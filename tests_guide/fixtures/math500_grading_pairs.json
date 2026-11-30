@@ -1,0 +1,226 @@
+{
+  "description": "Fixed math500 (prediction, gold) grading pairs. 'expected' is the 5-tuple (gold_answer, pred_answer, correct, gold_norm, pred_norm) returned by compare_answers(gold, pred, 'math500') from the original torch-importing inference/inference_utils/answer_utils.py at commit 224622e, before the torch-free grading functions moved to answer_grading.py.",
+  "dataset": "math500",
+  "pairs": [
+    {
+      "gold": "3",
+      "pred": "So the total is $1+2=3$. \\boxed{3}",
+      "expected": [
+        "3",
+        "3",
+        true,
+        "intpart:3",
+        "intpart:3"
+      ]
+    },
+    {
+      "gold": "\\frac{14}{3}",
+      "pred": "Dividing gives \\boxed{\\frac{14}{3}}",
+      "expected": [
+        "\\frac{14}{3}",
+        "\\frac{14}{3}",
+        true,
+        "intpart:4",
+        "intpart:4"
+      ]
+    },
+    {
+      "gold": "\\left( 3, \\frac{\\pi}{2} \\right)",
+      "pred": "The polar form is \\boxed{(3, \\frac{\\pi}{2})}",
+      "expected": [
+        "\\left( 3, \\frac{\\pi}{2} \\right)",
+        "(3, \\frac{\\pi}{2})",
+        true,
+        "intpart:3",
+        "intpart:3"
+      ]
+    },
+    {
+      "gold": "\\text{Evelyn}",
+      "pred": "Evelyn has the highest speed: \\boxed{\\text{Evelyn}}",
+      "expected": [
+        "\\text{Evelyn}",
+        "\\text{Evelyn}",
+        true,
+        "latex_text:Evelyn",
+        "latex_text:Evelyn"
+      ]
+    },
+    {
+      "gold": "[-2,7]",
+      "pred": "The range is \\boxed{[-2, 7]}",
+      "expected": [
+        "[-2,7]",
+        "[-2, 7]",
+        true,
+        "latex_text:[-2,7]",
+        "latex_text:[-2,7]"
+      ]
+    },
+    {
+      "gold": "-2",
+      "pred": "Solving, $x = \\boxed{-2}$",
+      "expected": [
+        "-2",
+        "-2",
+        true,
+        "intpart:-2",
+        "intpart:-2"
+      ]
+    },
+    {
+      "gold": "-2",
+      "pred": "Solving, $x = \\boxed{2}$",
+      "expected": [
+        "-2",
+        "2",
+        true,
+        "digits:2",
+        "digits:2"
+      ]
+    },
+    {
+      "gold": "10",
+      "pred": "After simplifying, the answer is 10",
+      "expected": [
+        "10",
+        "After simplifying, the answer is 10",
+        true,
+        "intpart:10",
+        "intpart:10"
+      ]
+    },
+    {
+      "gold": "12",
+      "pred": "Work shown above.\nFinal Answer: 12",
+      "expected": [
+        "12",
+        "12",
+        true,
+        "intpart:12",
+        "intpart:12"
+      ]
+    },
+    {
+      "gold": "5",
+      "pred": "I am not able to determine the answer.",
+      "expected": [
+        "5",
+        "I am not able to determine the answer.",
+        false,
+        "latex_text:5",
+        "latex_text:Iamnotabletodeterminetheanswer."
+      ]
+    },
+    {
+      "gold": "7",
+      "pred": "",
+      "expected": [
+        "7",
+        null,
+        false,
+        "",
+        ""
+      ]
+    },
+    {
+      "gold": "\\frac{1}{4}",
+      "pred": "As a decimal: \\boxed{0.25}",
+      "expected": [
+        "\\frac{1}{4}",
+        "0.25",
+        true,
+        "intpart:0",
+        "intpart:0"
+      ]
+    },
+    {
+      "gold": "\\frac{3}{4}",
+      "pred": "So the probability is \\boxed{\\frac{1}{4}}",
+      "expected": [
+        "\\frac{3}{4}",
+        "\\frac{1}{4}",
+        true,
+        "intpart:0",
+        "intpart:0"
+      ]
+    },
+    {
+      "gold": "90^\\circ",
+      "pred": "The angle measures \\boxed{90}",
+      "expected": [
+        "90^\\circ",
+        "90",
+        true,
+        "intpart:90",
+        "intpart:90"
+      ]
+    },
+    {
+      "gold": "10,\\!080",
+      "pred": "There are \\boxed{10080} arrangements",
+      "expected": [
+        "10,\\!080",
+        "10080",
+        true,
+        "digits:10080",
+        "digits:10080"
+      ]
+    },
+    {
+      "gold": "\\sqrt{2}",
+      "pred": "The distance is \\boxed{\\sqrt{2}}",
+      "expected": [
+        "\\sqrt{2}",
+        "\\sqrt{2}",
+        true,
+        "intpart:2",
+        "intpart:2"
+      ]
+    },
+    {
+      "gold": "17",
+      "pred": "Counting again, there are \\boxed{18} ways",
+      "expected": [
+        "17",
+        "18",
+        false,
+        "intpart:17",
+        "intpart:18"
+      ]
+    },
+    {
+      "gold": "\\text{(C)}",
+      "pred": "The correct choice is \\boxed{C}",
+      "expected": [
+        "\\text{(C)}",
+        "C",
+        false,
+        "latex_text:(C)",
+        "latex_text:C"
+      ]
+    },
+    {
+      "gold": "6",
+      "pred": "First guess \\boxed{5}, but rechecking gives \\boxed{6}",
+      "expected": [
+        "6",
+        "6",
+        true,
+        "intpart:6",
+        "intpart:6"
+      ]
+    },
+    {
+      "gold": "\\$32,348",
+      "pred": "The total cost is \\boxed{32348} dollars",
+      "expected": [
+        "\\$32,348",
+        "32348",
+        true,
+        "intpart:32348",
+        "intpart:32348"
+      ]
+    }
+  ]
+}

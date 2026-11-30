@@ -1,0 +1,289 @@
+{
+  "schema": 1,
+  "metric": "dense BF16 tensor TFLOPS, no structured sparsity",
+  "collected_at": "2026-11-29",
+  "gpus": {
+    "A10": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 125,
+      "source": "https://www.nvidia.com/en-us/data-center/products/a10-gpu/",
+      "note": "PCIe. Product page lists BFLOAT16 Tensor Core 125 TFLOPS dense | 250 TFLOPS with sparsity."
+    },
+    "A100-40GB": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 312,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf",
+      "note": "PCIe. A100 datasheet (Jun21) spec table covers 40GB PCIe, 80GB PCIe, 40GB SXM, 80GB SXM with one shared row: BFLOAT16 Tensor Core 312 TFLOPS dense | 624 with sparsity. PCIe and SXM identical peak. The catalog's 40 GB A100 may be the PCIe or the SXM4 board; both share this figure."
+    },
+    "A100-80GB": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 312,
+      "source": "https://www.nvidia.com/en-us/data-center/a100/",
+      "note": "PCIe. A100 product page spec table (80GB PCIe | 80GB SXM): BFLOAT16 Tensor Core 312 TFLOPS | 624 TFLOPS* (*with sparsity)."
+    },
+    "A100-80GB-SXM": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 312,
+      "source": "https://www.nvidia.com/en-us/data-center/a100/",
+      "note": "SXM4. A100 product page spec table: BFLOAT16 Tensor Core 312 TFLOPS | 624 TFLOPS* (*with sparsity). Same peak as PCIe; differs only in TDP/bandwidth."
+    },
+    "A10G": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 70,
+      "source": "https://d1.awsstatic.com/product-marketing/ec2/NVIDIA_AWS_A10G_DataSheet_FINAL_02_17_2022.pdf",
+      "note": "PCIe (AWS-only SKU). NVIDIA A10G datasheet (NVIDIA-authored, hosted by AWS, Feb 2022) lists BFLOAT16 70 TF dense | 140 TF with sparsity. Lower than A10 (125) despite same GA102 die."
+    },
+    "A30": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 165,
+      "source": "https://www.nvidia.com/en-us/data-center/products/a30-gpu/",
+      "note": "PCIe. Product page: BFLOAT16 Tensor Core 165 TFLOPS | 330 TFLOPS* (*with sparsity)."
+    },
+    "A40": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 149.7,
+      "source": "https://images.nvidia.com/content/Solutions/data-center/a40/nvidia-a40-datasheet.pdf",
+      "note": "PCIe. A40 datasheet: Peak BF16 Tensor TFLOPS with FP32 Accumulate 149.7 | 299.4* (*structural sparsity). GA102 whitepaper Table 3 agrees."
+    },
+    "B200": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 2200,
+      "source": "https://dam-cdn.nvd.orangelogic.com/AssetLink/gl2l4l4812s5fw0p614s6i8bv6mi3vx5.pdf",
+      "note": "SXM (HGX B200). Blackwell Architecture Technical Brief Table 3, per GPU: FP16/BF16 Tensor Core dense/sparse 2.2/4.5 petaFLOPS; NVIDIA's printed dense figure (2.2 PF) is recorded rather than half the sparse figure."
+    },
+    "B300": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 2200,
+      "source": "https://dam-cdn.nvd.orangelogic.com/AssetLink/gl2l4l4812s5fw0p614s6i8bv6mi3vx5.pdf",
+      "note": "SXM (HGX B300, Blackwell Ultra). Blackwell Architecture Technical Brief Table 3, per GPU: FP16/BF16 Tensor Core dense/sparse 2.2/4.5 petaFLOPS; NVIDIA's printed dense figure (2.2 PF) is recorded rather than half the sparse figure. Identical to B200: Blackwell Ultra raised FP4, not BF16."
+    },
+    "GH200": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 990,
+      "source": "https://dam-cdn.nvd.orangelogic.com/AssetLink/tkno03fa645gb7f33w60rf200d330420.pdf",
+      "note": "Superchip (Hopper GPU, NVLink-C2C). GH200 datasheet: BFLOAT16 Tensor Core 1,979 TFLOPS* | 990 TFLOPS (*with sparsity). Same Hopper GPU peak as H100 SXM (989.4)."
+    },
+    "H100-NVL": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 835.5,
+      "source": "https://www.nvidia.com/en-us/data-center/h100/",
+      "note": "PCIe NVL (94GB, NVLink bridge). H100 product page lists only sparse BFLOAT16 1,671 TFLOPS* (*with sparsity) per GPU; halved to 835.5. (Early 2023 H100 NVL material quoted a 2-GPU pair; current page is per GPU.)"
+    },
+    "H100-PCIe": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 756,
+      "source": "https://dam-cdn.nvd.orangelogic.com/AssetLink/705n6ur546g0uk43w0117r17n8042d73.pdf",
+      "note": "PCIe (80GB). H100 architecture whitepaper v1.04 Table 3: H100 PCIe Peak BF16 Tensor TFLOPS with FP32 Accumulate 756/1513 (dense/sparse). Current H100 product page no longer lists the 80GB PCIe SKU."
+    },
+    "H100-SXM": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 989.4,
+      "source": "https://dam-cdn.nvd.orangelogic.com/AssetLink/705n6ur546g0uk43w0117r17n8042d73.pdf",
+      "note": "SXM5. H100 whitepaper Table 3: Peak BF16 Tensor TFLOPS with FP32 Accumulate 989.4/1978.9. H100 product page lists 1,979 TFLOPS* (with sparsity) = same."
+    },
+    "H200": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 835.5,
+      "source": "https://www.nvidia.com/en-us/data-center/h200/",
+      "note": "PCIe NVL. H200 product page lists only sparse BFLOAT16 1,671 TFLOPS (with sparsity); halved to 835.5. Same compute as H100 NVL; distinct from H200 SXM. The catalog's bare H200 may be the SXM or the NVL board (both 141 GB); the slower NVL figure is used so a runtime scaled to it is never optimistic. H200 SXM is listed separately."
+    },
+    "H200-SXM": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 989.5,
+      "source": "https://www.nvidia.com/en-us/data-center/h200/",
+      "note": "SXM. H200 product page/datasheet lists only sparse BFLOAT16 1,979 TFLOPS (footnote 2: with sparsity); halved to 989.5. Same compute as H100 SXM."
+    },
+    "K80": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-product-literature/Tesla-K80-BoardSpec-07317-001-v05.pdf",
+      "note": "PCIe dual-GPU (2x GK210). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Kepler GK210; board spec lists only FP32/FP64."
+    },
+    "L4": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 121,
+      "source": "https://www.nvidia.com/en-us/data-center/l4/",
+      "note": "PCIe low-profile. Product page lists BFLOAT16 Tensor Core 242 TFLOPS* and states '*Shown with sparsity. Specifications are one-half lower without sparsity'; halved to 121."
+    },
+    "L40": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 181.05,
+      "source": "https://images.nvidia.com/content/Solutions/data-center/vgpu-L40-datasheet.pdf",
+      "note": "PCIe. L40 datasheet: BFLOAT16 Tensor Core TFLOPS 181.05 | 362.1** (**with sparsity)."
+    },
+    "L40S": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 362.05,
+      "source": "https://www.nvidia.com/en-us/data-center/l40s/",
+      "note": "PCIe. L40S product page full spec table: BFLOAT16 Tensor Core TFLOPS 362.05 | 733* (*with sparsity). NVIDIA's printed dense value (362.05) is slightly below 733/2 = 366.5; recorded as printed."
+    },
+    "M60": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/tesla/pdf/188417-Tesla-M60-DS-A4-fnl-Web.pdf",
+      "note": "PCIe dual-GPU (2x GM204). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Maxwell; no tensor cores."
+    },
+    "P100": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/tesla/pdf/nvidia-tesla-p100-PCIe-datasheet.pdf",
+      "note": "PCIe / SXM2. No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Pascal GP100; datasheet lists FP64/FP32/FP16 (half precision 18.7 TF PCIe) only, no tensor cores. Ampere whitepaper table lists P100 Peak BF16 Tensor: NA."
+    },
+    "P4": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/pdf/tesla/184457-Tesla-P4-Datasheet-NV-Final-Letter-Web.pdf",
+      "note": "PCIe low-profile. No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Pascal GP104; datasheet lists FP32 5.5 TF and INT8 22 TOPS only; no tensor cores."
+    },
+    "Quadro-M4000": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/pdf/quadro/data-sheets/12489_NV_DS_Quadro_M4000_US_NV_FNL_HR.pdf",
+      "note": "PCIe workstation (Quadro). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Maxwell GM204; no tensor cores."
+    },
+    "Quadro-P4000": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/pdf/quadro/data-sheets/301283-DS-NV-Quadro-Pascal-P4000-US-03Feb17-NV-fnl-WEB.pdf",
+      "note": "PCIe workstation (Quadro). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Pascal GP104; no tensor cores."
+    },
+    "Quadro-RTX6000": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/aem-dam/en-zz/Solutions/technologies/NVIDIA-ADA-GPU-PROVIZ-Architecture-Whitepaper_1.1.pdf",
+      "note": "PCIe workstation (Quadro RTX 6000, TU102). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Ada pro whitepaper Table 1 lists RTX 6000 (Turing) Peak BF16 Tensor TFLOPS: N/A (FP16 tensor 130.5 only)."
+    },
+    "RTX2000-Ada": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 48.0,
+      "source": "https://www.nvidia.com/en-us/products/workstations/rtx-2000/",
+      "note": "PCIe workstation (16GB, 70W). Product page: 'Tensor Performance 191.9 TFLOPS' = effective FP8 TFLOPS using sparsity. Derived 191.9/4 = 47.98 via Ada pro 4:1 ratio. No primary source states BF16 directly.",
+      "unverified": true
+    },
+    "RTX3060": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 25.5,
+      "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3060-3060ti/",
+      "note": "GeForce desktop (12GB, GA106). No NVIDIA whitepaper covers GA106. Derived: product page gives 3584 CUDA cores (28 SMs) and 1.78 GHz boost; GeForce GA10x dense BF16 w/ FP32 accumulate = 512 FLOP/clk/SM (from GA102 whitepaper RTX 3070: 40.6 TF / (46 SM x 1.725 GHz)); 28 x 512 x 1.78 GHz = 25.5. Assumes FP32 accumulate (GeForce half rate).",
+      "unverified": true
+    },
+    "RTX3070": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 40.6,
+      "source": "https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf",
+      "note": "GeForce desktop (GA104). GA102 whitepaper Table 10: Peak BF16 Tensor TFLOPS with FP32 Accumulate 40.6/81.3 (dense/sparse). BF16 is listed only with FP32 accumulate; GeForce runs it at half the FP16-accumulate rate (81.3)."
+    },
+    "RTX3090": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 71.2,
+      "source": "https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf",
+      "note": "GeForce desktop (GA102). RTX Blackwell whitepaper comparison table: RTX 3090 Peak BF16 Tensor TFLOPS with FP32 Accumulate 71.2/142.4 (GA102 whitepaper Table 9 prints 71/142). FP32 accumulate; FP16-accumulate rate is 142."
+    },
+    "RTX4000-Ada": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 106.9,
+      "source": "https://www.nvidia.com/en-us/products/workstations/rtx-4000/",
+      "note": "PCIe workstation (single slot, 20GB). Product page lists 'Tensor Performance 427.6 TFLOPS' (FP8 with sparsity, per datasheet footnote). Derived 427.6/4 = 106.9 via Ada pro 4:1 ratio. Note the current datasheet PDF prints 327.6 TFLOPS, inconsistent with its own 26.7 TF FP32 (all other Ada pro cards have tensor = 16x FP32); 427.6 matches 192 TC x 1024 x 2.175 GHz. No primary source states BF16 directly.",
+      "unverified": true
+    },
+    "RTX4090": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 165.2,
+      "source": "https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf",
+      "note": "GeForce desktop (AD102). Ada whitepaper Appendix A: Peak BF16 Tensor TFLOPS with FP32 Accumulate 165.2/330.4 (dense/sparse). FP32 accumulate; GeForce FP16-accumulate rate is 330.3."
+    },
+    "RTX5090": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 209.5,
+      "source": "https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf",
+      "note": "GeForce desktop (GB202). RTX Blackwell whitepaper Appendix table: Peak BF16 Tensor TFLOPS with FP32 Accumulate 209.5/419 (dense/sparse). FP32 accumulate; FP16-accumulate rate is 419."
+    },
+    "RTX5880-Ada": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 277.1,
+      "source": "https://www.nvidia.com/en-us/products/workstations/rtx-5880/",
+      "note": "PCIe workstation. Page lists only 'Tensor Performance 1108.4 TFLOPS' (NVIDIA zh-CN datasheet footnote: effective FP8 TFLOPS with sparsity). Derived 1108.4/4 = 277.1 using the FP8-sparse : BF16-dense = 4:1 ratio confirmed for RTX 6000 Ada (1457 -> 364.2). No primary source states BF16 directly.",
+      "unverified": true
+    },
+    "RTX6000-Ada": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 364.2,
+      "source": "https://images.nvidia.com/aem-dam/en-zz/Solutions/technologies/NVIDIA-ADA-GPU-PROVIZ-Architecture-Whitepaper_1.1.pdf",
+      "note": "PCIe workstation. Ada pro (proviz) whitepaper Table 1: RTX 6000 Ada Peak BF16 Tensor TFLOPS with FP32 Accumulate 364.2/728.4 (dense/sparse). Pro card: FP32 accumulate at full rate (datasheet's 1,457 TF is FP8 sparse = 4x this)."
+    },
+    "RTXA4000": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 76.7,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/products/workstations/nvidia-rtx-a4000-datasheet.pdf",
+      "note": "PCIe workstation. Datasheet lists only 'Tensor performance 153.4 TFLOPS' marked 'effective TFLOPS using the new sparsity feature'; halved to 76.7. Datasheet does not name the precision; it is the FP16/BF16 (FP32-accumulate, full rate on pro GA10x) figure: same convention as RTX A6000 whose 309.7 TF datasheet value equals the GA102 whitepaper BF16 sparse figure, and 48 SM x 1024 FLOP/clk x 1.56 GHz = 76.7."
+    },
+    "RTXA4500": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 94.6,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/products/workstations/nvidia-rtx-a4500-datasheet.pdf",
+      "note": "PCIe workstation. Datasheet lists only 'Tensor performance 189.2 TFLOPS' (effective, with sparsity); halved to 94.6. Precision not named; FP16/BF16 FP32-accumulate convention as for RTX A6000."
+    },
+    "RTXA5000": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 111.1,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/products/workstations/nvidia-rtx-a5000-datasheet.pdf",
+      "note": "PCIe workstation. Datasheet lists only 'Tensor performance 222.2 TFLOPS' (effective, with sparsity); halved to 111.1. Precision not named; FP16/BF16 FP32-accumulate convention as for RTX A6000 (64 SM x 1024 x 1.695 GHz = 111.1)."
+    },
+    "RTXA6000": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 154.8,
+      "source": "https://www.nvidia.com/content/PDF/nvidia-ampere-ga-102-gpu-architecture-whitepaper-v2.pdf",
+      "note": "PCIe workstation. GA102 whitepaper Table 3: Peak BF16 Tensor TFLOPS with FP32 Accumulate 154.8/309.6 (dense/sparse). Pro card: FP32 accumulate runs at full rate (same as FP16 accumulate)."
+    },
+    "RTXPRO4500": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 202.1,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/rtx-pro-4500-blackwell/workstation-datasheet-blackwell-rtx-pro-4500-we-nvidia-us-4978450-web-new.pdf",
+      "note": "PCIe workstation edition (32GB, 200W). Workstation datasheet lists only 'AI Performance 1617 AI TOPS' (effective FP4 TOPS with sparsity). Derived 1617/8 = 202.1 (FP4 sparse -> dense /2 -> FP8 /2 -> FP16/BF16 /2), assuming full-rate FP32 accumulate as on RTX PRO 6000. Consistent with the Server Edition datasheet (406 TF FP16|BF16, see next entry) halved. The catalog name does not say which edition; the workstation figure (202.1) is used, the lower of the two. Server Edition datasheet (https://dam-cdn.nvd.orangelogic.com/AssetLink/x4x3l8i437r0s53bi55omn7y4o2bda4m.pdf) gives 406 TFLOPS FP16|BF16 without a sparsity marker, read as sparse: 203 dense.",
+      "unverified": true
+    },
+    "RTXPRO6000": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 500,
+      "source": "https://www.nvidia.com/en-us/data-center/rtx-pro-6000-blackwell-server-edition/",
+      "note": "PCIe server edition (96GB, up to 600W). Product page lists 'FP16 | BF16 Tensor Core 1 PFLOP' with no sparsity marker, alongside FP4 4 PFLOPS which NVIDIA elsewhere labels sparse; treated as sparse and halved to 500. Cross-check: product brief boost 2,430 MHz x 188 SM x 1024 = 468 TF; page FP32 120 TF implies ~2.49 GHz -> 480 TF. True dense peak likely 468-500.",
+      "unverified": true
+    },
+    "RTXPRO6000-MIG-24GB": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": null,
+      "source": "https://www.nvidia.com/en-us/data-center/rtx-pro-6000-blackwell-server-edition/",
+      "note": "One MIG slice (24 GB) of an RTX PRO 6000 Blackwell; the BF16 hardware is the full card's, but a slice gets a profile-dependent fraction of its SMs and NVIDIA publishes no per-slice tensor figure. No value is recorded: Offers for it are excluded as no_throughput unless it is measured directly."
+    },
+    "RTXPRO6000-WS": {
+      "bf16_supported": true,
+      "dense_bf16_tflops": 503.8,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/pdf/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1_1.pdf",
+      "note": "PCIe workstation edition (96GB, 600W). RTX PRO Blackwell whitepaper v1.1 Table 4: Peak BF16 Tensor TFLOPS with FP32 Accumulate 503.8/1007.6 (dense/sparse); Max-Q edition 438.9/877.9. Pro card: FP32 accumulate full rate."
+    },
+    "T4": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-t4/t4-tensor-core-datasheet-951643.pdf",
+      "note": "PCIe low-profile. No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Turing TU104; datasheet lists FP32 8.1 TF, mixed FP16/FP32 65 TF, INT8 130 TOPS, INT4 260 TOPS; no BF16."
+    },
+    "T4g": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://aws.amazon.com/ec2/instance-types/g5g/",
+      "note": "AWS G5g (Graviton2 host). No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). AWS G5g page: instances feature NVIDIA T4G Tensor Core GPUs (Turing T4 variant for Arm hosts); same capabilities as T4 (see T4 entry)."
+    },
+    "V100-16GB": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/technologies/volta/pdf/volta-v100-datasheet-update-us-1165301-r5.pdf",
+      "note": "PCIe / SXM2. No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Volta; datasheet tensor performance (112/125/130 TF for PCIe/SXM2/V100S) is FP16 only. Ampere whitepaper table lists V100 Peak BF16 Tensor: NA."
+    },
+    "V100-32GB": {
+      "bf16_supported": false,
+      "dense_bf16_tflops": null,
+      "source": "https://images.nvidia.com/content/technologies/volta/pdf/volta-v100-datasheet-update-us-1165301-r5.pdf",
+      "note": "PCIe / SXM2 / SXM3. No BF16 tensor (or any BF16) support; BF16 tensor ops arrived with Ampere (sm_80). Same GV100 silicon as 16GB; memory-only difference."
+    }
+  }
+}

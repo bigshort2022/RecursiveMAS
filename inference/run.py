@@ -63,6 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tavily_sentinel_file", default="", help="Sentinel path written when all Tavily keys exhausted.")
     p.add_argument("--result_jsonl", default="", help="Per-sample output (question/gold/pred/raw_output) for LLM-judge.")
     p.add_argument("--trust_remote_code", type=int, default=1, choices=[0, 1])
+    p.add_argument("--do_sample", type=int, default=1, choices=[0, 1], help="1 = sample (default), 0 = greedy decoding.")
     p.add_argument("--device", default=None)
     p.add_argument(
         "--ckpt_override",
@@ -265,7 +266,8 @@ def build_common_cli(args: argparse.Namespace, dataset_arg: str, dataset_split: 
         out.extend(["--lcb_use_private_tests", str(args.lcb_use_private_tests), "--lcb_timeout_s", "6"])
     if args.device is not None:
         out.extend(["--device", str(args.device)])
-    out.append("--do_sample")
+    if args.do_sample:
+        out.append("--do_sample")
     out.append("--ans")
     return out
 

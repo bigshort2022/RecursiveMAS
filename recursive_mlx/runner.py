@@ -7,9 +7,10 @@ import signal
 import sys
 from contextlib import ExitStack
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from .bundle import EDGES, ROLES, sha256, validate_bundle
-from .contracts import Budget
+from .contracts import Budget, chat_date
 from .results import Receipts, RunLock, atomic_json, identity
 
 
@@ -19,8 +20,13 @@ def runtime_identity():
     root = Path(__file__).parent
     source = {p.name: sha256(p) for p in sorted(root.glob("*.py"))}
     from inference import prompts
+    from inference.inference_utils import answer_grading
 
     source["inference/prompts.py"] = sha256(prompts.__file__)
+    # Decides whether a sample takes the answer-retry stage.
+    source["inference/inference_utils/answer_grading.py"] = sha256(
+        answer_grading.__file__
+    )
     versions = {}
     for name in ("mlx", "mlx-lm", "transformers", "tokenizers", "safetensors"):
         versions[name] = importlib.metadata.version(name)
@@ -33,6 +39,8 @@ def runtime_identity():
 
 
 def run(args, limits):
+    if args.chat_date is not None:
+        chat_date(args.chat_date)
     data, root, bundle_id = validate_bundle(args.bundle)
     if (
         type(args.memory_budget_bytes) is not int
@@ -75,6 +83,7 @@ def run(args, limits):
         "memory_budget_bytes": args.memory_budget_bytes,
         "memory_enforcement": "cooperative_not_os_isolation",
         "model_quality": "unqualified",
+        "chat_date": args.chat_date,
     }
     if args.dry_run:
         return planned
@@ -88,13 +97,20 @@ def run(args, limits):
         )
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    from .engine import ANSWER_RETRY_MAX_NEW_TOKENS, prompt_embeds
+
     run_id = {
         "bundle_id": bundle_id,
         "input_hash": identity(samples),
         "limits": asdict(limits),
         "runtime": runtime_identity(),
         "generation": "greedy",
+        # Engine mirrors the reference: stop on tokenizer.eos_token_id only, --ans retry.
+        "eos": "tokenizer_eos_token_id",
+        "answer_retry_max_new_tokens": ANSWER_RETRY_MAX_NEW_TOKENS,
         "enable_thinking": False,
+        # None: templates that read date_string (Llama-3.x) print today's date.
+        "chat_date": args.chat_date,
     }
     with RunLock(output):
         receipts = Receipts(output, run_id)
@@ -163,7 +179,8 @@ def run(args, limits):
                     )
 
                 result = run_sequential(
-                    roles, inner, outer, row["question"], budget, emit=emit
+                    roles, inner, outer, row["question"], budget, emit=emit,
+                    build_prompt=partial(prompt_embeds, chat_date=args.chat_date),
                 )
                 result["model_quality"] = "unqualified"
                 receipts.put(row["id"], result)

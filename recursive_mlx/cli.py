@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from .contracts import Limits, Cancelled
+from .contracts import Limits, Cancelled, chat_date
 
 
 class UsageError(ValueError):
@@ -52,6 +52,12 @@ def parser():
     run.add_argument("--max-context", type=int, default=2048)
     run.add_argument("--max-samples", type=int, default=1)
     run.add_argument("--timeout-s", type=float, default=120)
+    run.add_argument(
+        "--chat-date",
+        type=chat_date,
+        help='date_string for every chat template, e.g. "26 Jul 2024"; without it Llama-3.x '
+        "templates insert today's date.",
+    )
     run.add_argument("--dry-run", action="store_true")
     run.add_argument(
         "--allow-unqualified",

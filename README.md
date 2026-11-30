@@ -42,6 +42,15 @@ training and other collaboration styles are **not yet qualified**.
 After installing `requirements-mlx.txt`, run `python -m recursive_mlx smoke`.
 No model download, service startup or AXI dependency is required for this synthetic check.
 
+## Guided workflow
+
+The [Sequential-Light guide](docs/GUIDE.md) walks through an MLX Baseline on
+Apple Silicon, CUDA training of the RecursiveLinks, and MLX Evaluation on
+math500 and a fixed Itô calculus set. It tracks verified progress and estimates
+GPU rental costs when measured profiles are available; it never rents GPUs.
+Start with `python -m mas_guide` from this checkout. The runbook lists the
+remaining hardware and model-access gates.
+
 ## 💡 News
 
 **[2026.06.28]** Complete **training implementations & data** ([🤗 HF Datasets](https://huggingface.co/RecursiveMAS/datasets)), and **inference & evaluation pipelines** for RecursiveMAS are now available! Also checkout our [**updated project website**](https://recursivemas.github.io/)!
