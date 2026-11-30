@@ -24,6 +24,7 @@ Source baseline: `cbfcaab56c9a8f660a9be598750b4ff3cd762056`. Feature branch: `fe
 1. Default MLX FP32 matmul behavior on this M5 exceeded strict link-parity tolerance. `MLX_ENABLE_TF32=0` made the unchanged test pass. This setting must precede MLX initialization; no tolerance relaxation was used.
 2. MLX-LM's TokenizerWrapper is not callable; explicit `encode` is required for slot segments. The real local-bundle integration test exposed and now covers this.
 3. A mixed environment with PyTorch already installed may import it indirectly through Transformers even with `USE_TORCH=0`. The no-PyTorch guarantee was verified using the separate fresh inference environment, not by relying on that environment variable.
+4. The pinned Sequential-Light checkpoints store RoPE settings in Transformers 5 `rope_parameters`. MLX-LM 0.31.3 expects top-level `rope_theta` and `rope_scaling`: the planner failed to load, and the critic and solver picked incorrect defaults. The backend translates these settings in memory, preserving the Bundle's verified files. A local loader regression covers all three backbone configurations.
 
 ## Reproduction
 

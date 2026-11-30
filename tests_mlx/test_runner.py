@@ -93,6 +93,40 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(after["source"][key], "changed")
         self.assertNotEqual(before, after)
 
+    def test_loads_transformers_v5_rotary_settings_for_all_three_backbones(self):
+        from recursive_mlx.backend import load_backend
+
+        scaling = {
+            "rope_type": "llama3", "factor": 32.0, "high_freq_factor": 4.0,
+            "low_freq_factor": 1.0, "original_max_position_embeddings": 8192,
+        }
+        settings = {
+            "planner": (1_000_000, None),
+            "critic": (500_000.0, scaling),
+            "solver": (10_000.0, None),
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            make_bundle(root)
+            for role, (theta, legacy_scaling) in settings.items():
+                with self.subTest(role=role):
+                    directory = root / role
+                    path = directory / "config.json"
+                    config = json.loads(path.read_text())
+                    config.pop("rope_theta")
+                    config.pop("rope_scaling", None)
+                    if legacy_scaling:
+                        config["max_position_embeddings"] = 131072
+                    config["rope_parameters"] = {
+                        **(legacy_scaling or {"rope_type": "default"}), "rope_theta": theta,
+                    }
+                    serialized = json.dumps(config)
+                    path.write_text(serialized)
+                    loaded = load_backend(directory)
+                    self.assertEqual(loaded.model.args.rope_theta, theta)
+                    self.assertEqual(loaded.model.args.rope_scaling, legacy_scaling)
+                    self.assertEqual(path.read_text(), serialized)
+
     def test_local_bundle_dry_run_run_and_resume(self):
         from recursive_mlx.runner import run
         from recursive_mlx.contracts import Limits
