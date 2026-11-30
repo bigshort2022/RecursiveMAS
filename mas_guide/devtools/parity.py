@@ -46,11 +46,10 @@ Evidence schema (PARITY_EVIDENCE; `load_parity_evidence` validates it exactly):
                    "reference_correct": bool, "mlx_correct": bool}, ...],  # n entries
      "created_at": ISO-8601 with UTC offset}
 `agree` is strict: the two extracted answers are equal as strings, or after
-`normalize_latex_text_string`, or after `normalize_raw_no_space`; the lossy integer-part and
-digits strategies of `compare_answers` are not used ("3.5" and "3.9" disagree), and a
-missing answer never agrees. `accuracy` is the fraction of problems graded correct against
-gold by `compare_answers` (all four math500 strategies). `dates` are the local calendar
-dates the runs covered: the reference's start and end; for MLX each sample's start
+`normalize_latex_text_string`, or after `normalize_raw_no_space`; a missing answer never
+agrees. `accuracy` is separate: it uses the math500 `compare_answers` grade against gold.
+`dates` are the local calendar dates the runs covered: the reference's start and end;
+for MLX each sample's start
 (receipt mtime − elapsed_s) and finish (receipt mtime).
 """
 

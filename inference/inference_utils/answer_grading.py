@@ -6,6 +6,7 @@ Kept free of torch so the MLX guide can score runs on hosts without PyTorch.
 
 import math
 import re
+from fractions import Fraction
 from typing import Optional, Tuple
 
 
@@ -421,6 +422,97 @@ def normalize_date_string(text: str) -> str:
     return ""
 
 
+_MATH500_LAYOUT = re.compile(r"\\(?:left|right)(?![A-Za-z])|\\[,!;: ]")
+_MATH500_GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,\s*[0-9]{3})+(?:\.[0-9]+)?")
+_RATIONAL_TOKEN = re.compile(
+    r"\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+|\\[dt]?frac|\\(?:times|cdot)|[+\-*/(){}])"
+)
+
+
+def _math500_text(answer: str) -> str:
+    for left, right in (("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")):
+        if answer.startswith(left) and answer.endswith(right) and len(answer) > len(left + right):
+            answer = answer[len(left) : -len(right)].strip()
+            break
+    return _MATH500_LAYOUT.sub(" ", _replace_text_macros(answer)).strip()
+
+
+def _rational(text: str) -> Optional[Fraction]:
+    """Parse complete bounded arithmetic; None means outside the supported grammar."""
+    # No exponentiation, implicit multiplication, symbols or evaluation of code.
+    if not text or len(text) > 256:
+        return None
+    if _MATH500_GROUPED_NUMBER.fullmatch(text):
+        return Fraction(normalize_raw_no_space(text).replace(",", ""))
+
+    pos, tokens = 0, []
+    while pos < len(text):
+        match = _RATIONAL_TOKEN.match(text, pos)
+        if match is None:
+            return None
+        tokens.append(match[1])
+        pos = match.end()
+    remaining = iter(tokens)
+    token = next(remaining, "")
+
+    def take():
+        nonlocal token
+        previous, token = token, next(remaining, "")
+        return previous
+
+    def group(opening, closing):
+        if take() != opening:
+            raise ValueError("missing arithmetic group")
+        value = expression()
+        if take() != closing:
+            raise ValueError("unclosed arithmetic group")
+        return value
+
+    def atom():
+        sign = take() if token in ("+", "-") else ""
+        if token == "(":
+            value = group("(", ")")
+        elif token in (r"\frac", r"\dfrac", r"\tfrac"):
+            take()
+            value = group("{", "}") / group("{", "}")
+        elif token and (token[0] in "0123456789."):
+            value = Fraction(take())
+        else:
+            raise ValueError("missing arithmetic operand")
+        return -value if sign == "-" else value
+
+    def term():
+        value = atom()
+        while token in ("*", "/", r"\times", r"\cdot"):
+            op, other = take(), atom()
+            value = value / other if op == "/" else value * other
+        return value
+
+    def expression():
+        value = term()
+        while token in ("+", "-"):
+            op, other = take(), term()
+            value = value + other if op == "+" else value - other
+        return value
+
+    result = expression()
+    if token:
+        raise ValueError("unexpected arithmetic token")
+    return result
+
+
+def _math500_key(answer: str) -> str:
+    text = _math500_text(answer)
+    try:
+        value = _rational(text)
+    except (ValueError, ZeroDivisionError):
+        return ""
+    if value is not None:
+        return f"rational:{value}"
+    normalized = normalize_raw_no_space(text)
+    return f"math_text:{normalized}" if normalized else ""
+
+
 def compare_answers(
     gold_text: str,
     pred_text: str,
@@ -442,7 +534,14 @@ def compare_answers(
             f"choice:{pred_choice.lower()}",
         )
 
-    if _is_math500_dataset(dataset_name) or _is_aime_dataset(dataset_name):
+    if _is_math500_dataset(dataset_name):
+        pred_answer = extract_pred_answer(pred_text)
+        if pred_answer is None:
+            return gold_answer, None, False, "", ""
+        gold_key, pred_key = _math500_key(gold_answer), _math500_key(pred_answer)
+        return gold_answer, pred_answer, bool(gold_key and gold_key == pred_key), gold_key, pred_key
+
+    if _is_aime_dataset(dataset_name):
         pred_answer = extract_pred_answer(pred_text)
         if pred_answer is None:
             return gold_answer, None, False, "", ""
@@ -590,7 +689,7 @@ def grade_numeric(
     The last box is found with brace matching, so nested content such as
     ``\\boxed{\\frac{1}{4}}`` after an earlier ``\\boxed{0.5}`` is graded as
     1/4. (``extract_boxed_answer`` is deliberately not used: it prefers boxes
-    without nested braces, and math500 grading pins that behaviour.)
+    without nested braces, and math500 grading retains that extraction behaviour.)
 
     The boxed content must be exactly one number, optionally inside ``$...$``.
     LaTeX spacing (``\\,``, ``\\!``, ``\\;``, ``\\:``, ``\\ ``) is dropped, so

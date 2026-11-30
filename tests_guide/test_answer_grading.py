@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import subprocess
 import sys
 import unittest
@@ -7,7 +6,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INFERENCE_DIR = ROOT / "inference"
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "math500_grading_pairs.json"
 
 if str(INFERENCE_DIR) not in sys.path:
     sys.path.insert(0, str(INFERENCE_DIR))
@@ -31,17 +29,55 @@ class TorchFreeImportTest(unittest.TestCase):
 
 
 class Math500EquivalenceTest(unittest.TestCase):
-    """compare_answers must reproduce the pre-move torch-module results exactly."""
-
-    def test_fixture_results_unchanged(self):
-        data = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        self.assertEqual(len(data["pairs"]), 20)
-        for i, pair in enumerate(data["pairs"]):
-            with self.subTest(i=i, gold=pair["gold"]):
-                got = answer_grading.compare_answers(
-                    pair["gold"], pair["pred"], data["dataset"]
+    def test_compares_non_arithmetic_answers_without_dropping_structure(self):
+        cases = (
+            (r"\text{Evelyn}", r"\boxed{Evelyn}", True),
+            (r"\left(3,\frac{\pi}{2}\right)", r"\boxed{(3, \frac{\pi}{2})}", True),
+            ("[-2,7]", r"\boxed{[-2, 7]}", True),
+            (r"\sqrt{2}", r"\boxed{\sqrt{2}}", True),
+            (r"2\sqrt{5}", r"\boxed{2\sqrt{7}}", False),
+            ("12", "Work shown above.\nFinal Answer: 12", True),
+            ("6", r"First guess \boxed{5}, then \boxed{6}", True),
+            ("5", "I am not able to determine the answer.", False),
+            ("7", "", False),
+            ("10", "Because x is 10, the answer is 20.", False),
+        )
+        for gold, pred, expected in cases:
+            with self.subTest(gold=gold, pred=pred):
+                self.assertEqual(
+                    answer_grading.compare_answers(gold, pred, "math500")[2], expected
                 )
-                self.assertEqual(list(got), pair["expected"])
+
+    def test_exact_rational_arithmetic(self):
+        cases = (
+            (r"\frac{14}{3}", r"Final Answer: \boxed{2 + \frac{5}{3} + 1}"),
+            ("-3/2", r"\boxed{-\dfrac{1 + 2}{2}}"),
+            ("3", r"\boxed{1 + 2 \times (5 - 4)}"),
+            ("0.3", r"\boxed{0.1 + 0.2}"),
+            ("10080", r"\boxed{10,\!080}"),
+        )
+        for gold, pred in cases:
+            with self.subTest(gold=gold, pred=pred):
+                self.assertTrue(
+                    answer_grading.compare_answers(gold, pred, "HuggingFaceH4/MATH-500")[2]
+                )
+
+    def test_rejects_unequal_and_invalid_expressions(self):
+        cases = (
+            (r"\frac{3}{4}", r"\boxed{\frac{1}{4}}"),
+            ("-2", r"\boxed{2}"),
+            ("3.5", r"\boxed{3.9}"),
+            ("3", r"\boxed{3 + 1}"),
+            ("3", r"\boxed{3/0}"),
+            ("3", r"\boxed{3; 9}"),
+            ("3", r"\boxed{3 + sqrt(0)}"),
+            ("(3, 4)", r"\boxed{(3, 7)}"),
+            (r"\frac{1}{23}", r"\boxed{\frac{12}{3}}"),
+            ("12", r"\boxed{1 2}"),
+        )
+        for gold, pred in cases:
+            with self.subTest(gold=gold, pred=pred):
+                self.assertFalse(answer_grading.compare_answers(gold, pred, "math500")[2])
 
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "answer_utils needs torch")
