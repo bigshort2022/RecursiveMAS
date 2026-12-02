@@ -18,12 +18,58 @@ cd ~/RecursiveMAS
 
 ## Stage and verify the GPU Host
 
-1. Set up the CUDA-enabled `torch==2.9.0` environment from `requirements.txt` using a build compatible with the installed driver. Check the device and Torch before launching inference:
+1. On the GPU Host, use x86-64 Linux with glibc 2.28 or newer (for example Ubuntu 22.04), [uv](https://docs.astral.sh/uv/getting-started/installation/), and a provider-installed NVIDIA driver. From the checkout root, check the host before installing anything:
 
    ```bash
-   nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv
-   .venv/bin/python -c 'import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))'
+   uname -sm
+   getconf GNU_LIBC_VERSION
+   nvidia-smi
+   nvidia-smi -L
+   nvidia-smi --query-gpu=index,name,memory.total,driver_version,mig.mode.current --format=csv
    ```
+
+   Proceed only with one full 80 GB A100 or H100 visible to the job, no MIG slice, and `CUDA Version` **12.6 or newer** in `nvidia-smi`. Use the [PyTorch 2.9.0 CUDA 12.6 wheel](https://download.pytorch.org/whl/cu126/torch/) on newer drivers too; a newer driver does not require a newer wheel. If the driver reports less than 12.6, switch to a newer provider driver rather than relying on [NVIDIA's minor-version compatibility mode](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html). The wheel installs the CUDA runtime libraries; no separate toolkit or system Python install is needed.
+
+   Create a fresh `.venv` from the GPU checkout root. If it already exists, use a fresh checkout or a new environment and point the rendered commands and Preflight to its interpreter rather than overwriting it. The explicit `+cu126` pin rules out a CPU-only or different CUDA build; install the rest of the repo pins in the same command.
+
+   ```bash
+   (
+     set -euo pipefail
+     test "$(uname -sm)" = "Linux x86_64"
+     test ! -e .venv && test ! -L .venv || { echo '.venv already exists' >&2; exit 1; }
+     uv venv --python 3.12 .venv
+     uv pip install --python .venv/bin/python --only-binary :all: \
+       --torch-backend cu126 -r requirements.txt 'torch==2.9.0+cu126'
+     uv pip check --python .venv/bin/python
+   )
+   ```
+
+   Run this tensor smoke before spending time staging inputs. It checks the local wheel, visible device count, and real BF16 CUDA work, not just whether PyTorch imports.
+
+   ```bash
+   .venv/bin/python - <<'PY'
+   from importlib.metadata import version
+   import torch
+
+   build = version("torch")
+   if build != "2.9.0+cu126" or torch.version.cuda != "12.6":
+       raise SystemExit(f"Wrong build: torch={build}, CUDA runtime={torch.version.cuda}")
+   if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+       raise SystemExit("Expected exactly one visible CUDA GPU")
+   gpu = torch.cuda.get_device_properties(0)
+   vram_gib = gpu.total_memory / 2**30
+   if not ("A100" in gpu.name or "H100" in gpu.name) or vram_gib < 75:
+       raise SystemExit(f"Expected a full 80 GB A100/H100, got {gpu.name} ({vram_gib:.1f} GiB)")
+   x = torch.ones((64, 64), device="cuda:0", dtype=torch.bfloat16)
+   y = x @ x
+   torch.cuda.synchronize(0)
+   torch.testing.assert_close(y.cpu(), torch.full((64, 64), 64, dtype=torch.bfloat16),
+                              rtol=0, atol=0)
+   print(f"CUDA BF16 smoke OK: {gpu.name}, {vram_gib:.1f} GiB, torch={build}, CUDA={torch.version.cuda}")
+   PY
+   ```
+
+   Save the `nvidia-smi` outputs and the `CUDA BF16 smoke OK` line with the run artifacts. Stop if the smoke fails; a CPU fallback is not a CUDA parity run.
 
 2. From the GPU checkout root, render the four pinned downloads. Run each `downloads[].command` with `hf >= 1.0` installed separately from the PyTorch environment; do **not** run the rendered Bundle-build step on CUDA. Download the exact MATH-500 file separately. Alternatively, copy the original sources and dataset from the mini, including each `.cache/huggingface/download/` directory. Do not copy HF credentials or substitute the converted MLX Bundle for the original snapshots.
 
