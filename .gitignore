@@ -20,6 +20,7 @@ results/
 
 # Checkpoints and generated artifacts
 train/ckpts/
+train/backbones/
 checkpoints/
 *.pt
 *.safetensors
@@ -32,3 +33,12 @@ train/data/*.json
 .DS_Store
 .idea/
 .vscode/
+
+# Local mas_guide state (Receipts, host records)
+.guide/
+
+# Local git worktrees
+.worktrees/
+
+# mas_guide evaluation and transfer outputs on hosts
+guide_runs/

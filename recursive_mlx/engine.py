@@ -5,6 +5,10 @@ import mlx.core as mx
 from .contracts import Budget, Limits
 from .links import InnerLink, OuterLink, apply_link
 
+# Reference run.py always passes --ans; non-code retry generates 16 tokens after this suffix.
+ANSWER_RETRY_SUFFIX = "Final Answer: \\boxed{"
+ANSWER_RETRY_MAX_NEW_TOKENS = 16
+
 
 def latent_rollout(backend, inner, embeds, steps, budget):
     if type(steps) is not int or steps < 1:
@@ -23,7 +27,7 @@ def latent_rollout(backend, inner, embeds, steps, budget):
     return mx.concatenate(states, axis=1)
 
 
-def _chat(tokenizer, prompt, tokenize):
+def _chat(tokenizer, prompt, tokenize, chat_date=None):
     from inference.prompts import SYSTEM_PROMPT
 
     messages = [
@@ -31,6 +35,10 @@ def _chat(tokenizer, prompt, tokenize):
         {"role": "user", "content": prompt},
     ]
     kwargs = dict(tokenize=tokenize, add_generation_prompt=True, enable_thinking=False)
+    if chat_date is not None:
+        # Llama-3.x templates print today's date unless given date_string; templates that
+        # never read it (Qwen) render identically.
+        kwargs["date_string"] = chat_date
     try:
         return tokenizer.apply_chat_template(messages, **kwargs)
     except TypeError as exc:
@@ -40,7 +48,7 @@ def _chat(tokenizer, prompt, tokenize):
         return tokenizer.apply_chat_template(messages, **kwargs)
 
 
-def prompt_embeds(backend, role, question, incoming):
+def prompt_embeds(backend, role, question, incoming, chat_date=None):
     from inference.prompts import (
         PLANNER_SLOT,
         REFINED_SLOT,
@@ -54,7 +62,7 @@ def prompt_embeds(backend, role, question, incoming):
     if any(slot in question for slot in (PLANNER_SLOT, REFINED_SLOT, FEEDBACK_SLOT)):
         raise ValueError("question contains a reserved latent-slot marker")
     if role == "planner" and incoming is None:
-        ids = _chat(backend.tokenizer, build_math_planner_prompt(question), True)
+        ids = _chat(backend.tokenizer, build_math_planner_prompt(question), True, chat_date)
         if not isinstance(ids, list) or not all(type(t) is int for t in ids):
             raise ValueError("unsupported chat-template token result")
         return backend.embed(ids)
@@ -67,13 +75,71 @@ def prompt_embeds(backend, role, question, incoming):
         prompt, slot = build_math_refiner_prompt_with_slot(question), PLANNER_SLOT
     else:
         prompt, slot = build_math_solver_prompt_with_slots(question), REFINED_SLOT
-    rendered = _chat(backend.tokenizer, prompt, False)
+    rendered = _chat(backend.tokenizer, prompt, False, chat_date)
     if not isinstance(rendered, str) or rendered.count(slot) != 1 or incoming is None:
         raise ValueError("chat template must preserve exactly one latent slot")
     prefix, suffix = rendered.split(slot)
     left = backend.embed(backend.tokenizer.encode(prefix, add_special_tokens=False))
     right = backend.embed(backend.tokenizer.encode(suffix, add_special_tokens=False))
     return mx.concatenate([left, incoming.astype(left.dtype), right], axis=1)
+
+
+def _eos_token_id(tokenizer):
+    """The single stop id the reference passes to HF generate (eos_token_id=tokenizer.eos_token_id).
+
+    Not mlx_lm's ``eos_token_ids`` set, which also holds generation_config ids the reference
+    never stops on. TokenizerWrapper forwards ``eos_token_id`` to the wrapped HF tokenizer.
+    """
+    if tokenizer is None:
+        return None  # tokenizer-less synthetic backends decode to max_tokens
+    eos = tokenizer.eos_token_id
+    if eos is None:
+        raise ValueError(
+            "solver tokenizer has no eos_token_id; refusing to decode without a stop id"
+        )
+    if type(eos) is not int:
+        raise ValueError("solver tokenizer eos_token_id must be a single integer id")
+    return eos
+
+
+def _greedy(backend, embeds, max_new_tokens, eos, budget):
+    """Uncached argmax decoding; the stop token is kept, as in HF generate output."""
+    tokens = []
+    for _ in range(max_new_tokens):
+        budget.check(embeds.shape[1])
+        logits = backend.logits(backend.hidden(embeds)[:, -1:, :])
+        if not mx.all(mx.isfinite(logits)).item():
+            raise ValueError("non-finite solver logits")
+        token = int(mx.argmax(logits[0, -1]).item())
+        tokens.append(token)
+        if token == eos:
+            break
+        embeds = mx.concatenate([embeds, backend.embed([token])], axis=1)
+        mx.eval(embeds)
+    return tokens
+
+
+def _needs_answer_retry(text):
+    from inference.inference_utils.answer_grading import extract_boxed_answer
+
+    return extract_boxed_answer(text) is None
+
+
+def _answer_retry(backend, output, eos, budget):
+    """Mirror of reference ``run_answer_retry_stage`` for math (``--ans``, 16 new tokens).
+
+    Plain solver language model: no chat template, latents, or links.
+    """
+    prompt = f"{output.rstrip()}\n{ANSWER_RETRY_SUFFIX}"
+    # HF ``tokenizer(prompt)`` default: add_special_tokens=True; encode() has the same default.
+    ids = backend.tokenizer.encode(prompt)
+    if not ids:
+        raise ValueError("answer-retry prompt tokenized to nothing")
+    budget.check(len(ids) + ANSWER_RETRY_MAX_NEW_TOKENS)
+    tokens = _greedy(
+        backend, backend.embed(ids), ANSWER_RETRY_MAX_NEW_TOKENS, eos, budget
+    )
+    return prompt + backend.tokenizer.decode(tokens, skip_special_tokens=True), tokens
 
 
 def run_sequential(
@@ -120,41 +186,46 @@ def run_sequential(
     backend = roles["solver"]
     embeds = build_prompt(backend, "solver", question, refined)
     budget.check(embeds.shape[1] + budget.limits.max_tokens)
-    eos = getattr(backend.tokenizer, "eos_token_id", None)
-    eos_ids = set(getattr(backend.tokenizer, "eos_token_ids", []) or [])
-    eos_ids.update(eos if isinstance(eos, list) else [eos] if eos is not None else [])
-    tokens, t = [], time.monotonic()
-    for _ in range(budget.limits.max_tokens):
-        budget.check(embeds.shape[1])
-        logits = backend.logits(backend.hidden(embeds)[:, -1:, :])
-        if not mx.all(mx.isfinite(logits)).item():
-            raise ValueError("non-finite solver logits")
-        token = int(mx.argmax(logits[0, -1]).item())
-        tokens.append(token)
-        if token in eos_ids:
-            break
-        embeds = mx.concatenate([embeds, backend.embed([token])], axis=1)
-        mx.eval(embeds)
+    eos = _eos_token_id(backend.tokenizer)
+    t = time.monotonic()
+    tokens = _greedy(backend, embeds, budget.limits.max_tokens, eos, budget)
     budget.check()
+    text = None
+    if backend.tokenizer is not None:
+        # Reference solver output: batch_decode(skip_special_tokens=True), then strip().
+        text = backend.tokenizer.decode(tokens, skip_special_tokens=True).strip()
+    retry = text is not None and _needs_answer_retry(text)
     event = {
         "type": "stage_completed",
         "role": "solver",
         "round": budget.limits.rounds,
         "output_tokens": len(tokens),
+        "answer_retry": retry,
         "elapsed_s": time.monotonic() - t,
     }
     stages.append(event)
     emit(event)
-    text = (
-        backend.tokenizer.decode(tokens, skip_special_tokens=True)
-        if backend.tokenizer
-        else None
-    )
+    retry_tokens = []
+    if retry:
+        t = time.monotonic()
+        text, retry_tokens = _answer_retry(backend, text, eos, budget)
+        budget.check()
+        event = {
+            "type": "stage_completed",
+            "role": "solver_answer_retry",
+            "round": budget.limits.rounds,
+            "output_tokens": len(retry_tokens),
+            "elapsed_s": time.monotonic() - t,
+        }
+        stages.append(event)
+        emit(event)
     return {
         "backend": "mlx",
         "rounds": budget.limits.rounds,
         "token_ids": tokens,
         "text": text,
+        "answer_retry": retry,
+        "retry_token_ids": retry_tokens,
         "stages": stages,
         "elapsed_s": time.monotonic() - started,
     }

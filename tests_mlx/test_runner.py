@@ -34,8 +34,11 @@ def make_bundle(root):
         (directory / "config.json").write_text(
             json.dumps(dataclasses.asdict(b.model.args))
         )
+        # transformers 5 reloads the qwen2 solver as byte-level BPE without merges, which
+        # drops every character outside this vocab; "{" lets the answer-retry prompt
+        # ending in "Final Answer: \boxed{" tokenize to something non-empty.
         t = Tokenizer(
-            WordLevel({"[UNK]": 0, "[EOS]": 1, "hello": 2}, unk_token="[UNK]")
+            WordLevel({"[UNK]": 0, "[EOS]": 1, "hello": 2, "{": 3}, unk_token="[UNK]")
         )
         t.pre_tokenizer = Whitespace()
         tokenizer = PreTrainedTokenizerFast(
@@ -73,6 +76,57 @@ def make_bundle(root):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_runtime_identity_covers_answer_grading_source(self):
+        from unittest.mock import patch
+        from recursive_mlx import runner
+
+        key = "inference/inference_utils/answer_grading.py"
+        before = runner.runtime_identity()
+        self.assertIn(key, before["source"])
+        real = runner.sha256
+
+        def changed(path):
+            return "changed" if Path(path).name == "answer_grading.py" else real(path)
+
+        with patch.object(runner, "sha256", changed):
+            after = runner.runtime_identity()
+        self.assertEqual(after["source"][key], "changed")
+        self.assertNotEqual(before, after)
+
+    def test_loads_transformers_v5_rotary_settings_for_all_three_backbones(self):
+        from recursive_mlx.backend import load_backend
+
+        scaling = {
+            "rope_type": "llama3", "factor": 32.0, "high_freq_factor": 4.0,
+            "low_freq_factor": 1.0, "original_max_position_embeddings": 8192,
+        }
+        settings = {
+            "planner": (1_000_000, None),
+            "critic": (500_000.0, scaling),
+            "solver": (10_000.0, None),
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            make_bundle(root)
+            for role, (theta, legacy_scaling) in settings.items():
+                with self.subTest(role=role):
+                    directory = root / role
+                    path = directory / "config.json"
+                    config = json.loads(path.read_text())
+                    config.pop("rope_theta")
+                    config.pop("rope_scaling", None)
+                    if legacy_scaling:
+                        config["max_position_embeddings"] = 131072
+                    config["rope_parameters"] = {
+                        **(legacy_scaling or {"rope_type": "default"}), "rope_theta": theta,
+                    }
+                    serialized = json.dumps(config)
+                    path.write_text(serialized)
+                    loaded = load_backend(directory)
+                    self.assertEqual(loaded.model.args.rope_theta, theta)
+                    self.assertEqual(loaded.model.args.rope_scaling, legacy_scaling)
+                    self.assertEqual(path.read_text(), serialized)
+
     def test_local_bundle_dry_run_run_and_resume(self):
         from recursive_mlx.runner import run
         from recursive_mlx.contracts import Limits
@@ -91,6 +145,7 @@ class RunnerTests(unittest.TestCase):
                 memory_budget_bytes=50000000,
                 dry_run=True,
                 allow_unqualified=True,
+                chat_date=None,
             )
             limits = Limits(max_tokens=2, max_context=256, latent_steps=1)
             report = run(args, limits)
@@ -100,6 +155,9 @@ class RunnerTests(unittest.TestCase):
             report = run(args, limits)
             self.assertEqual(report["completed"], 1)
             self.assertEqual(report["resumed"], 0)
+            receipt = json.loads(next(args.output.rglob("sample-*.json")).read_text())
+            self.assertTrue(receipt["result"]["answer_retry"])
+            self.assertIn("Final Answer: \\boxed{", receipt["result"]["text"])
             # Simulate death after the last receipt but before summary publication.
             (args.output / "summary.json").unlink()
             from unittest.mock import patch
@@ -137,6 +195,7 @@ class RunnerTests(unittest.TestCase):
                 memory_budget_bytes=100,
                 dry_run=True,
                 allow_unqualified=True,
+                chat_date=None,
             )
             with self.assertRaises(ValueError):
                 run(args, Limits(max_samples=2))
@@ -166,6 +225,7 @@ class RunnerTests(unittest.TestCase):
                 memory_budget_bytes=50000000,
                 dry_run=True,
                 allow_unqualified=True,
+                chat_date=None,
             )
             with self.assertRaisesRegex(ValueError, "input.*outside"):
                 run(args, Limits())
@@ -192,6 +252,7 @@ class RunnerTests(unittest.TestCase):
                 memory_budget_bytes=50000000,
                 dry_run=False,
                 allow_unqualified=True,
+                chat_date=None,
             )
             handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
             old_limit = mx.set_memory_limit(60000000)
@@ -288,6 +349,90 @@ raise SystemExit(main())
                 if worker.poll() is None:
                     worker.kill()
                 worker.communicate(timeout=10)
+
+    def test_chat_date_reaches_every_prompt_and_the_run_identity(self):
+        from unittest.mock import patch
+        from recursive_mlx import engine
+        from recursive_mlx.runner import run
+        from recursive_mlx.contracts import Limits
+
+        seen = []
+        chat = engine._chat
+
+        def recording(tokenizer, prompt, tokenize, chat_date=None):
+            seen.append(chat_date)
+            return chat(tokenizer, prompt, tokenize, chat_date)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "bundle").mkdir()
+            samples = root / "input.json"
+            samples.write_text(json.dumps([{"id": "one", "question": "What is 1+1?"}]))
+            args = SimpleNamespace(
+                bundle=make_bundle(root / "bundle"),
+                input=samples,
+                output=root / "output",
+                memory_budget_bytes=50000000,
+                dry_run=False,
+                allow_unqualified=True,
+                chat_date="26 Jul 2024",
+            )
+            limits = Limits(rounds=2, max_tokens=2, max_context=256, latent_steps=1)
+            with patch.object(engine, "_chat", recording):
+                run(args, limits)
+            # planner, critic, solver_feedback, planner, critic, final solver.
+            self.assertEqual(seen, ["26 Jul 2024"] * 6)
+            record = json.loads((args.output / "run.json").read_text())
+            self.assertEqual(record["identity"]["chat_date"], "26 Jul 2024")
+            # Another date is another run: resuming it is refused.
+            args.chat_date = "01 Jan 2025"
+            with self.assertRaisesRegex(ValueError, "resume identity mismatch"):
+                run(args, limits)
+            args.chat_date = "2024-07-26"
+            with self.assertRaisesRegex(ValueError, "chat date"):
+                run(args, limits)
+
+    def test_chat_date_is_date_string_for_templates_that_read_it(self):
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from transformers import PreTrainedTokenizerFast
+        from recursive_mlx.engine import _chat
+
+        def tokenizer(template):
+            made = PreTrainedTokenizerFast(
+                tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
+                unk_token="[UNK]",
+            )
+            made.chat_template = template
+            return made
+
+        # The Llama-3.x fallback logic, reduced: today's date unless date_string is given.
+        llama = tokenizer(
+            "{%- if not date_string is defined %}{%- set date_string = 'TODAY' %}{%- endif %}"
+            "Today Date: {{ date_string }}\n"
+            "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %}"
+        )
+        self.assertIn("Today Date: TODAY", _chat(llama, "q", False))
+        self.assertIn("Today Date: 26 Jul 2024", _chat(llama, "q", False, "26 Jul 2024"))
+        # A Qwen-style template never reads date_string: identical either way.
+        qwen = tokenizer(
+            "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"
+            "{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+        )
+        self.assertEqual(_chat(qwen, "q", False), _chat(qwen, "q", False, "26 Jul 2024"))
+
+    def test_cli_rejects_a_malformed_chat_date(self):
+        import subprocess
+        import sys
+
+        p = subprocess.run(
+            [sys.executable, "-m", "recursive_mlx", "run", "--bundle", "b", "--input", "i",
+             "--output", "o", "--memory-budget-bytes", "1", "--chat-date", "2024-07-26"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["error"]["code"], "usage")
 
     def test_resume_lock_exclusion(self):
         from recursive_mlx.results import RunLock
