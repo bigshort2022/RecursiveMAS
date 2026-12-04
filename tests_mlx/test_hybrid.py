@@ -7,6 +7,16 @@ from recursive_mas.contracts import Budget, Limits
 from recursive_mlx.backend import tiny_backend
 
 
+def setUpModule():
+    # These exactness checks hold only under the runtime's FP32 contract (worker.py and
+    # runner.py require MLX_ENABLE_TF32=0). MLX latches TF32 per process at the first
+    # matmul and defaults it on, so probe the effective GEMM precision on the default
+    # device: 1 + 2**-12 is exact in FP32 but rounds to 1.0 with TF32's 10-bit mantissa.
+    value = 1 + 2**-12
+    if not mx.all(mx.full((16, 16), value) @ mx.eye(16) == value).item():
+        raise RuntimeError("FP32 matmul runs at TF32 precision; start Python with MLX_ENABLE_TF32=0")
+
+
 class HybridTests(unittest.TestCase):
     def test_sliding_and_recurrent_positions_match_fresh_history(self):
         for family in ('gemma3_text', 'qwen3_5', 'mistral'):
