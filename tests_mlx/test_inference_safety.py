@@ -5,7 +5,7 @@ import unittest
 import mlx.core as mx
 
 from recursive_mlx.backend import tiny_backend
-from recursive_mlx.contracts import Budget, Limits
+from recursive_mas.contracts import Budget, Limits
 from recursive_mlx.engine import latent_rollout, run_sequential
 from recursive_mlx.links import InnerLink, OuterLink, apply_link
 

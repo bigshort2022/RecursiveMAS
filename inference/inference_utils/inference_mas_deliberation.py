@@ -9,12 +9,14 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
 from tqdm import tqdm
 from transformers import StoppingCriteria, StoppingCriteriaList
 
+from ..load_from_repo import ResolvedMASPaths, with_checkpoint_paths
+from .inference_mas_results import ReferenceResult, discard_log, reference_result
 from . import inference_mas as base
 from . import tavily_search
 from .lcb_utils import (
@@ -24,7 +26,7 @@ from .lcb_utils import (
     is_code_eval_dataset,
     is_mbppplus_dataset,
 )
-from prompts import (
+from recursive_mas.prompts import (
     DELIBERATION_FEEDBACK_SLOT,
     DELIBERATION_REFLECTOR_SLOT,
     build_deliberation_reflector_prompt,
@@ -97,7 +99,7 @@ def infer_deliberation_task(dataset_name: str, is_code_eval: bool) -> str:
     return "math"
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser(*, require_paths: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mas_shape", type=str, default="deliberation", choices=["deliberation"])
     parser.add_argument("--dataset", type=str, default="openai/gsm8k")
@@ -110,8 +112,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num_recursive_rounds", type=int, default=1)
     parser.add_argument("--batch_size", type=int, default=8)
 
-    parser.add_argument("--reflector_model_name_or_path", type=str, required=True)
-    parser.add_argument("--toolcaller_model_name_or_path", type=str, required=True)
+    parser.add_argument("--reflector_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--toolcaller_model_name_or_path", type=str, required=require_paths)
 
     parser.add_argument("--latent_steps", type=int, default=10)
     parser.add_argument("--reflector_inner_aligner_path", type=str, default="")
@@ -170,7 +172,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--enable_thinking", type=int, default=0, choices=[0, 1])
     parser.add_argument("--result_jsonl", type=str, default="")
-    return parser.parse_args()
+    return parser
 
 
 def resolve_deliberation_outer_paths(
@@ -504,6 +506,8 @@ def build_generation_kwargs_with_tool_stop(
     temperature: float,
     top_p: float,
     stopping_criteria: StoppingCriteriaList,
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> Dict[str, Any]:
     generation_kwargs = base.build_generation_kwargs(
         tokenizer=tokenizer,
@@ -511,6 +515,7 @@ def build_generation_kwargs_with_tool_stop(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
     )
     generation_kwargs["stopping_criteria"] = stopping_criteria
     return generation_kwargs
@@ -525,6 +530,8 @@ def generate_batch_from_embeds(
     do_sample: bool,
     temperature: float,
     top_p: float,
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> Tuple[List[str], List[bool], set[int], List[int]]:
     input_length = int(attention_mask.size(1))
     stop_criteria = ToolTagStoppingCriteria(tokenizer, input_length)
@@ -534,6 +541,7 @@ def generate_batch_from_embeds(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
         stopping_criteria=StoppingCriteriaList([stop_criteria]),
     )
     eos_token_ids = get_eos_token_ids(tokenizer, model)
@@ -568,6 +576,8 @@ def generate_batch_from_text_prompts(
     temperature: float,
     top_p: float,
     device: torch.device,
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> Tuple[List[str], List[bool], set[int], List[int]]:
     batch_inputs = tokenizer(
         prompts,
@@ -584,6 +594,7 @@ def generate_batch_from_text_prompts(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
         stopping_criteria=StoppingCriteriaList([stop_criteria]),
     )
     eos_token_ids = get_eos_token_ids(tokenizer, model)
@@ -843,6 +854,8 @@ def run_text_tool_generation_stage(
     enable_thinking: bool,
     args: argparse.Namespace,
     system_prompt: str,
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> Tuple[List[str], List[str]]:
     model, tokenizer = base.load_agent_model_and_tokenizer(
         model_name_or_path=model_name_or_path,
@@ -875,6 +888,7 @@ def run_text_tool_generation_stage(
                 do_sample=do_sample,
                 temperature=temperature,
                 top_p=top_p,
+                generation_options=generation_options,
                 device=device,
             )
             batch_stopped_for_tool = bool(triggered_rows)
@@ -915,6 +929,8 @@ def run_toolcaller_text_from_latent_stage(
     task_types: Optional[Sequence[str]],
     fn_names: Optional[Sequence[Optional[str]]],
     args: argparse.Namespace,
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> Tuple[List[str], List[str]]:
     system_prompt = get_system_prompt("deliberation")
     model, tokenizer = base.load_agent_model_and_tokenizer(
@@ -985,6 +1001,7 @@ def run_toolcaller_text_from_latent_stage(
                 do_sample=do_sample,
                 temperature=temperature,
                 top_p=top_p,
+                generation_options=generation_options,
             )
             batch_stopped_for_tool = bool(triggered_rows)
             for row_idx, state in enumerate(batch_states):
@@ -1008,12 +1025,17 @@ def run_toolcaller_text_from_latent_stage(
     return outputs, rendered_prompt_logs
 
 
-def main() -> None:
-    args = parse_args()
+def execute(
+    config: argparse.Namespace,
+    resolved_paths: ResolvedMASPaths | None = None,
+    *,
+    dataset_loader: Callable | None = None,
+    report: Callable = discard_log,
+) -> ReferenceResult:
+    args = with_checkpoint_paths(config, resolved_paths, "deliberation")
     args.method = "ours_recursive"
-    base._GEN_TOP_K = int(args.top_k) if int(args.top_k) >= 0 else None
-    base._GEN_MIN_P = float(args.min_p) if float(args.min_p) >= 0 else None
-    base._GEN_REPETITION_PENALTY = float(args.repetition_penalty)
+    print = report
+    generation_options = base.GenerationOptions.from_config(args)
 
     if args.max_new_tokens <= 0:
         raise ValueError("--max_new_tokens must be positive.")
@@ -1044,19 +1066,20 @@ def main() -> None:
     )
     outer_rt_type = outer_tr_type = args.outer_adapter_type_fallback
 
-    dataset_name, questions, gold_answers, sample_metadata = base.load_eval_questions_and_answers(
-
-            dataset=args.dataset,
-            dataset_split=args.dataset_split,
-            num_samples=args.num_samples,
-            shuffle=bool(args.shuffle),
-            seed=int(args.seed),
-            return_metadata=True,
-            lcb_use_private_tests=bool(args.lcb_use_private_tests),
-            mbppplus_subset=args.mbppplus_subset,
-            mbppplus_cache_dir=args.mbppplus_cache_dir,
-            mbppplus_num_prompt_tests=int(args.mbppplus_num_prompt_tests),
-        )
+    dataset_name, questions, gold_answers, sample_metadata = (
+        dataset_loader or base.load_eval_questions_and_answers
+    )(
+        dataset=args.dataset,
+        dataset_split=args.dataset_split,
+        num_samples=args.num_samples,
+        shuffle=bool(args.shuffle),
+        seed=int(args.seed),
+        return_metadata=True,
+        lcb_use_private_tests=bool(args.lcb_use_private_tests),
+        mbppplus_subset=args.mbppplus_subset,
+        mbppplus_cache_dir=args.mbppplus_cache_dir,
+        mbppplus_num_prompt_tests=int(args.mbppplus_num_prompt_tests),
+    )
 
     is_code_eval = is_code_eval_dataset(dataset_name)
     code_eval_timeout_s = int(args.mbppplus_timeout_s) if is_mbppplus_dataset(dataset_name) else int(args.lcb_timeout_s)
@@ -1111,6 +1134,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -1131,6 +1155,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -1189,6 +1214,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -1234,6 +1260,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             max_new_tokens=ans_retry_max_new_tokens,
         )
         if retried > 0:
@@ -1265,6 +1292,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -1285,6 +1313,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -1302,6 +1331,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -1323,6 +1353,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     max_new_tokens=ans_retry_max_new_tokens,
                 )
             outputs_by_rollout.append(rollout_outputs)
@@ -1547,6 +1578,15 @@ def main() -> None:
             }
             f.write(json.dumps(summary_record, ensure_ascii=False) + "\n")
         print(f"[jsonl] wrote {len(sample_records)} sample records to {result_jsonl_path}")
+    return reference_result(
+        dataset_name, questions, gold_answers, outputs_by_rollout, rollout_seeds,
+        rollout_correct_counts, pass_correct_total, math_grades=rollout_eval_math,
+        code_grades=rollout_eval_code, sample_metadata=sample_metadata,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    execute(build_parser().parse_args(argv), report=print)
 
 
 if __name__ == "__main__":

@@ -2,44 +2,26 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import io
+from functools import partial
+from importlib import import_module
 import os
-import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Sequence
 
-THIS_DIR = Path(__file__).resolve().parent
-PARENT_DIR = THIS_DIR.parent
-if str(PARENT_DIR) not in sys.path:
-    sys.path.insert(0, str(PARENT_DIR))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "inference"
 
-from hf_resolver import (
-    resolve_inner_adapter,
-    resolve_medqa_dataset_arg,
-    resolve_outer_paths,
-    snapshot_repo,
-    task_for_inner_repo,
-)
-from load_from_repo import DATASET_DEFAULT_SPLIT, STYLE_SPECS
-from inference_utils import (
-    inference_mas,
-    inference_mas_deliberation,
-    inference_mas_distill,
-    inference_mas_mixture,
-)
+from recursive_mas.catalog import DATASET_DEFAULT_SPLIT, STYLE_SPECS, get_release_recommended_settings
+
+from .hf_resolver import resolve_medqa_dataset_arg
+from .inference_utils.inference_mas_results import ReferenceResult, discard_log
+from .load_from_repo import ResolvedMASPaths, resolve_mas_paths
 
 GPQA_DEFAULT_CHOICE_OLD_PROMPT = 2
 MBPPPLUS_TEMPERATURE = 0.2
-
-
-class RunCapture:
-    def __init__(self) -> None:
-        self.stdout = io.StringIO()
-
-    def get_text(self) -> str:
-        return self.stdout.getvalue()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--num_samples", type=int, default=-1, help="Limit number of eval questions (-1 = all). Useful for quick canaries.")
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--latent_length", type=int, default=32)
+    p.add_argument("--max_new_tokens", type=int, default=None, help="Override the release output token cap.")
     p.add_argument("--temperature", type=float, default=0.6)
     p.add_argument("--top_p", type=float, default=0.95)
     p.add_argument("--top_k", type=int, default=-1)
@@ -64,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--result_jsonl", default="", help="Per-sample output (question/gold/pred/raw_output) for LLM-judge.")
     p.add_argument("--trust_remote_code", type=int, default=1, choices=[0, 1])
     p.add_argument("--do_sample", type=int, default=1, choices=[0, 1], help="1 = sample (default), 0 = greedy decoding.")
+    p.add_argument("--ans", type=int, default=1, choices=[0, 1], help="1 = retry missing answers (default), 0 = no retry.")
+    p.add_argument("--ans_max_new_tokens", type=_retry_budget, default=-1,
+                   help="Positive retry token cap; -1 uses the family default.")
     p.add_argument("--device", default=None)
     p.add_argument(
         "--ckpt_override",
@@ -138,312 +124,129 @@ def infer_temperature(dataset: str, explicit: float) -> float:
     return explicit
 
 
-def _has_cli_flag(flag: str) -> bool:
-    # Matches both "--flag value" and "--flag=value" forms.
-    prefix = flag + "="
-    return any(arg == flag or arg.startswith(prefix) for arg in sys.argv[1:])
+def _retry_budget(value: str) -> int:
+    number = int(value)
+    if number != -1 and number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive token count, or -1 for the family default")
+    return number
 
 
-def apply_recommended_settings(args: argparse.Namespace) -> None:
-    recommended = inference_mas.get_release_recommended_settings(args.style, args.dataset)
-    if recommended is None:
-        return
+def parse_args(argv: Sequence[str] | None = None, *, report: Callable = discard_log) -> argparse.Namespace:
+    argv = sys.argv[1:] if argv is None else argv
+    args = build_parser().parse_args(argv)
+    if args.dataset == "livecodebench":
+        args.dataset = "lcb"
+    validate_style_dataset(args)
 
-    field_to_flag = {
-        "seed": "--seed",
-        "batch_size": "--batch_size",
-        "latent_length": "--latent_length",
-        "num_recursive_rounds": "--num_recursive_rounds",
-        "temperature": "--temperature",
-    }
-    int_fields = {"seed", "batch_size", "latent_length", "num_recursive_rounds"}
-    mismatches: List[str] = []
-    for field_name, recommended_value in recommended.items():
-        flag = field_to_flag.get(field_name)
-        if flag is None:
-            continue
-        recommended_value = int(recommended_value) if field_name in int_fields else float(recommended_value)
-        explicit = _has_cli_flag(flag)
-        if not explicit:
-            setattr(args, field_name, recommended_value)
-            continue
-        if getattr(args, field_name) != recommended_value:
-            mismatches.append(f"{field_name}={recommended_value}")
+    def explicit(field: str) -> bool:
+        flag = f"--{field}"
+        return any(arg == flag or arg.startswith(f"{flag}=") for arg in argv)
 
+    recommended = get_release_recommended_settings(args.style, args.dataset)
+    mismatches = []
+    for name, value in recommended.items():
+        if not explicit(name):
+            setattr(args, name, value)
+        elif getattr(args, name) != value:
+            mismatches.append(f"{name}={value}")
     if mismatches:
-        joined = ", ".join(mismatches)
-        print(
+        report(
             f"[note] We recommend to use provided settings to run "
-            f"{args.style} on {args.dataset}: {joined}"
+            f"{args.style} on {args.dataset}: {', '.join(mismatches)}"
         )
 
-
-def resolve_style_paths(style: str, dataset: str, repo_overrides: Optional[Dict[str, str]] = None) -> Dict[str, Path]:
-    spec = STYLE_SPECS[style]
-    repos = dict(spec["repos"])
-    if repo_overrides:
-        repos.update(repo_overrides)
-    task = task_for_inner_repo(dataset)
-    out: Dict[str, Path] = {}
-
-    def materialize(key: str) -> Path:
-        return snapshot_repo(str(repos[key]))
-
-    family = str(spec["family"])
-    if family == "sequential":
-        for key in ["planner", "critic", "solver", "outer"]:
-            out[key] = materialize(key)
-        out["planner_adapter"] = resolve_inner_adapter(out["planner"], task)
-        out["critic_adapter"] = resolve_inner_adapter(out["critic"], task)
-        out["solver_adapter"] = resolve_inner_adapter(out["solver"], task)
-        outer_paths = resolve_outer_paths(out["outer"], task=task)
-        out["outer_12"] = outer_paths["outer_12"]
-        out["outer_23"] = outer_paths["outer_23"]
-        out["outer_31"] = outer_paths["outer_31"]
-        return out
-
-    if family == "mixture":
-        for key in ["math", "code", "science", "summarizer", "outer"]:
-            out[key] = materialize(key)
-        out["math_adapter"] = resolve_inner_adapter(out["math"], None)
-        out["code_adapter"] = resolve_inner_adapter(out["code"], None)
-        out["science_adapter"] = resolve_inner_adapter(out["science"], None)
-        out["summarizer_adapter"] = resolve_inner_adapter(out["summarizer"], None)
-        outer_paths = resolve_outer_paths(out["outer"], task=None)
-        for key in ["outer_1s", "outer_2s", "outer_3s", "outer_s1", "outer_s2", "outer_s3"]:
-            out[key] = outer_paths[key]
-        return out
-
-    if family == "distillation":
-        for key in ["expert", "learner", "outer"]:
-            out[key] = materialize(key)
-        out["expert_adapter"] = resolve_inner_adapter(out["expert"], task)
-        out["learner_adapter"] = resolve_inner_adapter(out["learner"], task)
-        outer_paths = resolve_outer_paths(out["outer"], task=task)
-        out["outer_el"] = outer_paths["outer_el"]
-        out["outer_le"] = outer_paths["outer_le"]
-        return out
-
-    if family == "deliberation":
-        for key in ["reflector", "toolcaller", "outer"]:
-            out[key] = materialize(key)
-        out["reflector_adapter"] = resolve_inner_adapter(out["reflector"], None)
-        out["toolcaller_adapter"] = resolve_inner_adapter(out["toolcaller"], None)
-        outer_paths = resolve_outer_paths(out["outer"], task=None)
-        out["outer_rt"] = outer_paths["outer_rt"]
-        out["outer_tr"] = outer_paths["outer_tr"]
-        return out
-
-    raise ValueError(f"Unsupported style family: {family}")
+    if args.dataset in {"aime25", "aime26"} and not explicit("num_rollouts"):
+        args.num_rollouts = 10
+    if args.dataset == "lcb" and not explicit("temperature") and "temperature" not in recommended:
+        args.temperature = 0.2
+    if args.max_new_tokens is None:
+        args.max_new_tokens = infer_max_new_tokens(args.style, args.dataset)
+    args.dataset_split = infer_dataset_split(args.dataset, args.dataset_split)
+    return args
 
 
-def build_common_cli(args: argparse.Namespace, dataset_arg: str, dataset_split: str, latent_steps: int, max_new_tokens: int) -> List[str]:
-    temperature = infer_temperature(args.dataset, args.temperature)
-    out = [
-        "--dataset", dataset_arg,
-        "--dataset_split", dataset_split,
-        "--num_samples", str(args.num_samples),
-        "--seed", str(args.seed),
-        "--sample_seed", str(args.sample_seed),
-        "--num_rollouts", str(args.num_rollouts),
-        "--num_recursive_rounds", str(args.num_recursive_rounds),
-        "--batch_size", str(args.batch_size),
-        "--latent_steps", str(latent_steps),
-        "--max_new_tokens", str(max_new_tokens),
-        "--temperature", str(temperature),
-        "--top_p", str(args.top_p),
-        "--top_k", str(args.top_k),
-        "--ans_max_new_tokens", "-1",
-        "--mbppplus_timeout_s", "10",
-        "--mbppplus_num_prompt_tests", "3",
-        "--dtype", "auto",
-        "--outer_dtype", "auto",
-        "--trust_remote_code", str(args.trust_remote_code),
-        "--enable_thinking", "0",
-    ]
-    if args.dataset.lower() == "lcb":
-        # private=1 => public + private (hidden) tests; 0 => public only. 6s/test.
-        out.extend(["--lcb_use_private_tests", str(args.lcb_use_private_tests), "--lcb_timeout_s", "6"])
-    if args.device is not None:
-        out.extend(["--device", str(args.device)])
-    if args.do_sample:
-        out.append("--do_sample")
-    out.append("--ans")
-    return out
-
-
-def extract_metric(output_text: str) -> Tuple[str, float]:
-    passk = re.findall(r"pass@(\d+)=([0-9]+(?:\.[0-9]+)?)%", output_text)
-    if passk:
-        k, val = passk[-1]
-        return f"pass@{k}", float(val)
-    matches = re.findall(r"accuracy=([0-9]+(?:\.[0-9]+)?)%", output_text)
-    if matches:
-        return "accuracy", float(matches[-1])
-    raise RuntimeError("Failed to parse final metric from inference output.")
-
-
-def run_module(module, cli_args: List[str]) -> Tuple[str, float, str]:
-    old_argv = sys.argv[:]
-    capture = RunCapture()
-    try:
-        sys.argv = [module.__file__ or module.__name__] + cli_args
-        with contextlib.redirect_stdout(capture.stdout):
-            module.main()
-    except Exception:
-        captured = capture.get_text()
-        if captured.strip():
-            print(captured, file=sys.stderr, end="" if captured.endswith("\n") else "\n")
-        raise
-    finally:
-        sys.argv = old_argv
-    text = capture.get_text()
-    metric_name, metric_value = extract_metric(text)
-    return metric_name, metric_value, text
-
-
-def build_cli_for_style(
-    args: argparse.Namespace,
-    family: str,
-    dataset_arg: str,
-    dataset_split: str,
-    paths: Dict[str, Path],
-    latent_steps: int,
-    max_new_tokens: int,
-) -> Tuple[object, List[str]]:
-    common = build_common_cli(args, dataset_arg=dataset_arg, dataset_split=dataset_split, latent_steps=latent_steps, max_new_tokens=max_new_tokens)
-
-    if family == "sequential":
-        choice_old_prompt = GPQA_DEFAULT_CHOICE_OLD_PROMPT if args.dataset.lower() == "gpqa" else 0
-        cli = [
-            "--mas_shape", "chain",
-            "--agent1_model_name_or_path", str(paths["planner"]),
-            "--agent2_model_name_or_path", str(paths["critic"]),
-            "--agent3_model_name_or_path", str(paths["solver"]),
-            "--agent1_inner_aligner_path", str(paths["planner_adapter"]),
-            "--agent2_inner_aligner_path", str(paths["critic_adapter"]),
-            "--agent3_inner_aligner_path", str(paths["solver_adapter"]),
-            "--outer_12_path", str(paths["outer_12"]),
-            "--outer_23_path", str(paths["outer_23"]),
-            "--outer_31_path", str(paths["outer_31"]),
-            "--choice_old_prompt", str(choice_old_prompt),
-            "--solver_pre_question", "0",
-            "--inner_adapter_type_fallback", "ln_res_adapter",
-            "--outer_adapter_type_fallback", "outer_ln_res_adapter",
-        ] + common
-        return inference_mas, cli
-
-    if family == "mixture":
-        cli = [
-            "--mas_shape", "hie",
-            "--agent1_model_name_or_path", str(paths["math"]),
-            "--agent2_model_name_or_path", str(paths["code"]),
-            "--agent3_model_name_or_path", str(paths["science"]),
-            "--agent4_model_name_or_path", str(paths["summarizer"]),
-            "--agent1_inner_aligner_path", str(paths["math_adapter"]),
-            "--agent2_inner_aligner_path", str(paths["code_adapter"]),
-            "--agent3_inner_aligner_path", str(paths["science_adapter"]),
-            "--agent4_inner_aligner_path", str(paths["summarizer_adapter"]),
-            "--outer_1s_path", str(paths["outer_1s"]),
-            "--outer_2s_path", str(paths["outer_2s"]),
-            "--outer_3s_path", str(paths["outer_3s"]),
-            "--outer_s1_path", str(paths["outer_s1"]),
-            "--outer_s2_path", str(paths["outer_s2"]),
-            "--outer_s3_path", str(paths["outer_s3"]),
-            "--inner_adapter_type_fallback", "ln_res_adapter",
-            "--outer_adapter_type_fallback", "outer_ln_res_adapter",
-        ] + common
-        return inference_mas_mixture, cli
-
-    if family == "distillation":
-        cli = [
-            "--mas_shape", "distill",
-            "--expert_model_name_or_path", str(paths["expert"]),
-            "--learner_model_name_or_path", str(paths["learner"]),
-            "--expert_inner_aligner_path", str(paths["expert_adapter"]),
-            "--learner_inner_aligner_path", str(paths["learner_adapter"]),
-            "--outer_el_path", str(paths["outer_el"]),
-            "--outer_le_path", str(paths["outer_le"]),
-            "--inner_adapter_type_fallback", "ln_res_adapter",
-            "--outer_adapter_type_fallback", "outer_ln_res_adapter",
-        ] + common
-        return inference_mas_distill, cli
-
-    if family == "deliberation":
-        cli = [
-            "--mas_shape", "deliberation",
-            "--reflector_model_name_or_path", str(paths["reflector"]),
-            "--toolcaller_model_name_or_path", str(paths["toolcaller"]),
-            "--reflector_inner_aligner_path", str(paths["reflector_adapter"]),
-            "--toolcaller_inner_aligner_path", str(paths["toolcaller_adapter"]),
-            "--outer_rt_path", str(paths["outer_rt"]),
-            "--outer_tr_path", str(paths["outer_tr"]),
-            "--inner_adapter_type_fallback", "ln_res_adapter",
-            "--outer_adapter_type_fallback", "outer_ln_res_adapter",
-            "--max_tool_rounds", "5",
-            "--python_timeout", "10.0",
-            "--python_cwd", ".",
-            "--result_max_chars", "6000",
-        ] + common
-        cli.append("--quiet_tools")
-        # search-QA datasets: enable real Tavily (multi-key rotation) + per-sample jsonl for LLM-judge
-        if is_search_dataset(args.dataset) and args.tavily_keys_file:
-            cli += [
-                "--search_provider", "tavily",
-                "--tavily_keys_file", str(args.tavily_keys_file),
-                "--tavily_exhausted_file", "/tmp/tavily_exhausted.txt",
-                "--tavily_search_depth", "advanced",
-                "--tavily_max_results", "4",
-            ]
-            if args.tavily_sentinel_file:
-                cli += ["--tavily_sentinel_file", str(args.tavily_sentinel_file)]
-        if args.result_jsonl:
-            cli += ["--result_jsonl", str(args.result_jsonl)]
-        return inference_mas_deliberation, cli
-
-    raise ValueError(f"Unsupported style family: {family}")
-
-
-def main() -> int:
-    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    os.environ.setdefault("MAS_FORCE_DISABLE_TORCHVISION", "1")
-
-    args = build_parser().parse_args()
-    if args.dataset.lower() == "livecodebench":
-        args.dataset = "lcb"  # internal dataset key
-    validate_style_dataset(args)
-    apply_recommended_settings(args)
-    if args.dataset.lower() in {"aime25", "aime26"} and not _has_cli_flag("--num_rollouts"):
-        args.num_rollouts = 10  # AIME defaults to pass@10
-    if args.dataset.lower() == "lcb" and not _has_cli_flag("--temperature"):
-        # LCB default temperature; only when the recommended table didn't already set one.
-        recommended = inference_mas.get_release_recommended_settings(args.style, args.dataset)
-        if not (recommended and "temperature" in recommended):
-            args.temperature = 0.2
-    repo_root = Path(__file__).resolve().parent
-    dataset_arg = resolve_medqa_dataset_arg(args.dataset, repo_root)
-    dataset_split = infer_dataset_split(args.dataset, args.dataset_split)
-    repo_overrides: Dict[str, str] = {}
-    for item in args.ckpt_override:
+def _checkpoint_overrides(items: Sequence[str]) -> dict[str, str]:
+    overrides = {}
+    for item in items:
         if "=" not in item:
             raise ValueError(f"--ckpt_override must be KEY=PATH, got: {item!r}")
         key, path = item.split("=", 1)
-        repo_overrides[key.strip()] = path.strip()
-    paths = resolve_style_paths(args.style, args.dataset, repo_overrides=repo_overrides)
-    family = str(STYLE_SPECS[args.style]["family"])
-    max_new_tokens = infer_max_new_tokens(args.style, args.dataset)
-    print(f"[run] style={args.style} dataset={args.dataset} rounds={args.num_recursive_rounds} batch_size={args.batch_size} latent_length={args.latent_length} max_new_tokens={max_new_tokens}")
-    module, cli = build_cli_for_style(
-        args=args,
-        family=family,
-        dataset_arg=dataset_arg,
-        dataset_split=dataset_split,
-        paths=paths,
-        latent_steps=args.latent_length,
-        max_new_tokens=max_new_tokens,
-    )
-    metric_name, metric_value, _ = run_module(module, cli)
-    print(f"[result] {metric_name}={metric_value:.2f}%")
+        overrides[key.strip()] = path.strip()
+    return overrides
+
+
+def _family_module(family: str):
+    suffix = {"sequential": "", "mixture": "_mixture",
+              "distillation": "_distill", "deliberation": "_deliberation"}[family]
+    return import_module(f".inference_utils.inference_mas{suffix}", __package__)
+
+
+def execute(
+    config: argparse.Namespace,
+    *,
+    resolved_paths: ResolvedMASPaths | None = None,
+    dataset_loader: Callable | None = None,
+    report: Callable = discard_log,
+    allow_download: bool = True,
+) -> ReferenceResult:
+    """Run parsed settings and return post-retry results.
+
+    ``allow_download`` controls checkpoint acquisition; pass a dataset loader to
+    supply preverified evaluation rows rather than using the standard dataset source.
+    """
+    dataset_arg = resolve_medqa_dataset_arg(config.dataset, Path(__file__).resolve().parent)
+    family = STYLE_SPECS[config.style]["family"]
+    if resolved_paths is None:
+        resolved_paths = resolve_mas_paths(
+            config.style, config.dataset, repo_overrides=_checkpoint_overrides(config.ckpt_override),
+            allow_download=allow_download,
+        )
+    elif (resolved_paths.style, resolved_paths.family, resolved_paths.dataset) != (
+        config.style, family, config.dataset,
+    ):
+        raise ValueError("resolved paths do not match the requested style and dataset")
+
+    module = _family_module(family)
+    args = module.build_parser(require_paths=False).parse_args([])
+    for name in (
+        "dataset_split", "num_samples", "seed", "sample_seed", "num_rollouts",
+        "num_recursive_rounds", "batch_size", "max_new_tokens", "top_p", "top_k",
+        "ans_max_new_tokens", "trust_remote_code",
+    ):
+        setattr(args, name, getattr(config, name))
+    args.dataset = dataset_arg
+    args.latent_steps = config.latent_length
+    args.temperature = infer_temperature(config.dataset, config.temperature)
+    args.do_sample = bool(config.do_sample)
+    args.ans = bool(config.ans)
+    args.device = config.device
+    if config.dataset == "lcb":
+        args.lcb_use_private_tests = config.lcb_use_private_tests
+    if family == "sequential" and config.dataset == "gpqa":
+        args.choice_old_prompt = GPQA_DEFAULT_CHOICE_OLD_PROMPT
+    if family == "deliberation":
+        args.quiet_tools = True
+        args.result_jsonl = config.result_jsonl
+        if is_search_dataset(config.dataset) and config.tavily_keys_file:
+            args.search_provider = "tavily"
+            args.tavily_keys_file = config.tavily_keys_file
+            args.tavily_exhausted_file = "/tmp/tavily_exhausted.txt"
+            args.tavily_sentinel_file = config.tavily_sentinel_file
+    return module.execute(args, resolved_paths, dataset_loader=dataset_loader, report=report)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    os.environ.setdefault("MAS_FORCE_DISABLE_TORCHVISION", "1")
+    args = parse_args(argv, report=print)
+    print(f"[run] style={args.style} dataset={args.dataset} rounds={args.num_recursive_rounds} batch_size={args.batch_size} latent_length={args.latent_length} max_new_tokens={args.max_new_tokens}")
+    transcript = io.StringIO()
+    try:
+        result = execute(args, report=partial(print, file=transcript))
+    except BaseException:
+        sys.stderr.write(transcript.getvalue())
+        raise
+    print(f"[result] {result.metric_name}={result.metric_percent:.2f}%")
     return 0
 
 

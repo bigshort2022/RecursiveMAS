@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from inference.inference_utils import answer_grading
-from recursive_mlx.results import Receipts, atomic_json, identity
+from recursive_mas.contracts import identity
+from recursive_mlx.results import Receipts, atomic_json
 
 from mas_guide import cli, evaluate, hosts, steps, verify
 from mas_guide import state as st
@@ -709,8 +710,18 @@ class VerifyBaselineTest(EvaluateTestCase):
         self.assertIn(evaluate.GRADER_SOURCE, self.verify_error("settings_mismatch"))
 
     def test_grader_changed_since_the_run(self):
-        with mock.patch.object(evaluate, "grader_sha256", lambda: "0" * 64):
+        with mock.patch.object(evaluate, "legacy_grader_sha256", lambda: "0" * 64):
             self.verify_error("runtime_mismatch")
+
+    def test_evaluator_hash_binds_shared_answer_extraction(self):
+        from recursive_mas import answers
+
+        before = evaluate.grader_sha256()
+        edited = self.tmp / "answers.py"
+        edited.write_bytes(Path(answers.__file__).read_bytes() + b"\n# changed extraction\n")
+        with mock.patch.object(answers, "__file__", str(edited)):
+            self.assertNotEqual(evaluate.grader_sha256(), before)
+        self.assertEqual(evaluate.grader_sha256(), before)
 
     def test_sets_run_on_different_bundles(self):
         kept = self.tmp / "ito-run"

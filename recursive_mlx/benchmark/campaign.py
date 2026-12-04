@@ -1,0 +1,78 @@
+"""Run a finite predeclared campaign using the actual owned worker CLI."""
+import argparse
+import json
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+from recursive_mlx.results import private_directory
+
+from .evaluate import load_gold
+from .protocol import load_protocol
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--protocol', required=True, type=Path)
+    parser.add_argument('--gold', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--trial-limit', type=int, required=True)
+    parser.add_argument('--fixture', action='store_true', help='Allow a synthetic-only short smoke campaign.')
+    args = parser.parse_args(argv)
+    protocol = load_protocol(args.protocol)
+    if protocol.schema != 2 or protocol.synthetic != args.fixture:
+        parser.error('schema 2 and an explicit matching --fixture/real policy are required')
+    duration = 0.01 if args.fixture else 1800
+    if not 1 <= args.trial_limit <= 100000 or protocol.limits.timeout_s <= duration:
+        parser.error('campaign requires a bounded trial cap and an operation timeout longer than the soak; '
+                     'one absolute deadline must also cover model load, compilation, warmup and teardown')
+    if not args.fixture and (len(protocol.warmups) < 2 or len(protocol.warm_blocks) < 5
+                             or sum(map(len, protocol.warm_blocks)) < 100 or len(protocol.cold_prompts) < 10):
+        parser.error('real campaigns require the predeclared minimum warmups, blocks, prompts and cold pairs')
+    try:
+        load_gold(args.gold, protocol)
+    except ValueError as exc:
+        parser.error(str(exc))
+    destination = args.output.absolute()
+    inputs = (args.protocol.resolve(), args.gold.resolve(), protocol.input,
+              *(arm.bundle.parent for arm in protocol.arms.values()))
+    target = destination.resolve()
+    if any(target.is_relative_to(p) or p.is_relative_to(target) for p in inputs):
+        parser.error('campaign output cannot overlap frozen inputs')
+    destination.mkdir(mode=0o700)
+    trials = destination / "trials"
+    trials.mkdir(mode=0o700)
+    private_directory(destination)
+    limits = protocol.limits
+    common = ('--protocol', args.protocol, '--allow-unqualified', '--memory-budget-bytes', protocol.memory_budget_bytes,
+              '--host-reserve-bytes', protocol.reserve_bytes, '--max-context', limits.max_context,
+              '--max-samples', limits.max_samples, '--rounds', limits.rounds, '--latent-steps', limits.latent_steps,
+              '--max-tokens', limits.max_tokens, '--timeout-s', limits.timeout_s)
+
+    def run(*command):
+        child = subprocess.run([sys.executable, '-B', '-m', 'recursive_mlx', *map(str, command)],
+                               stdout=subprocess.PIPE, text=True)
+        if child.returncode:
+            raise SystemExit(f"campaign step {command[0]} failed ({child.returncode}): {child.stdout.rstrip()}")
+        return json.loads(child.stdout)
+
+    run('benchmark', *common, '--output', trials / 'warm')
+    rng = random.Random(protocol.seed)
+    for index, _ in enumerate(protocol.cold_prompts):
+        arms = list(protocol.arms)
+        rng.shuffle(arms)
+        for arm in arms:
+            run('benchmark', *common, '--output', trials / f'cold-{index}-{arm}',
+                '--cold-trial', f'{index}:{arm}')
+    reliability = run('soak', *common, '--output', destination / 'soak',
+                      '--duration-s', duration, '--trial-limit', args.trial_limit)
+    evaluation = run('qualify', '--protocol', args.protocol, '--reports', trials, '--gold', args.gold,
+                     '--output', destination / 'evaluation.json')
+    print(json.dumps({'evaluation': evaluation, 'soak': reliability,
+                      'qualification': 'synthetic_only' if args.fixture else 'requires_independent_gates'}))
+    return int(not args.fixture and reliability['status'] != 'completed_duration')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -14,6 +14,10 @@ Run `python train_outer.py --style <style> --help` to see that style's full argu
 """
 import argparse
 import sys
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Style -> outer family. sequential_light and sequential_scaled both use the sequential family
 # (same recursive loop + roles); they differ only in which base models you pass.

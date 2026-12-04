@@ -8,7 +8,7 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import get_constant_schedule_with_warmup, get_cosine_schedule_with_warmup
 
-from mas_prompt import (
+from recursive_mas.prompts import (
     DISTILL_EXPERT_SLOT,
     DISTILL_FEEDBACK_SLOT,
     build_distill_expert_prompt,

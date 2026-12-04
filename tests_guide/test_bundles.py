@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from recursive_mas.contracts import identity
 from recursive_mlx.bundle import validate_bundle
 
 from mas_guide import bundles, cli
@@ -92,7 +93,7 @@ def make_sources(root):
             {"model_type": MODEL_TYPES[role], "hidden_size": HIDDEN[role]}), rev)
         for name in sl.REFERENCE_MODEL_FILES:
             if name != "config.json":
-                put(d, name, f"{role} {name}", rev)
+                put(d, name, "{}" if name.endswith(".json") else f"{role} {name}", rev)
         put(d, sl.INNER_LINK_FILE, f"{role} inner torch weights", rev)
         put(d, sl.INNERLINK_CONFIG, json.dumps(innerlink_config(role)), rev)
     d = root / "outer"
@@ -185,7 +186,7 @@ class ReferenceSuccessTest(BundleCase):
         data, root, bundle_id = validate_bundle(self.out / "bundle.json")
         self.assertEqual(self.result["bundle_id"], bundle_id)
         self.assertEqual(self.result["bundle"], str(self.out / "bundle.json"))
-        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["schema"], 2)
         self.assertEqual(data["style"], "sequential_light")
         self.assertEqual(data["source"], "reference")
         self.assertEqual(data["variant"], "sequential_light")
@@ -194,11 +195,17 @@ class ReferenceSuccessTest(BundleCase):
 
     def test_roles_and_outer_point_at_converted_links(self):
         for role in sl.ROLES:
-            self.assertEqual(self.manifest["roles"][role], {
-                "model": role,
-                "inner": f"links/{role}-inner/weights.safetensors",
-                "revision": sl.ROLE_SPECS[role].reference.revision,
-            })
+            row = self.manifest["roles"][role]
+            self.assertEqual(row["model"], role)
+            self.assertEqual(row["inner"], f"links/{role}-inner/weights.safetensors")
+            self.assertEqual(row["revision"], sl.ROLE_SPECS[role].reference.revision)
+            # Effective model contract: identity of the pinned revision and the role directory's file hashes.
+            staged = {p.relative_to(self.out / role).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in (self.out / role).rglob("*") if p.is_file()}
+            expected = identity({"revision": sl.ROLE_SPECS[role].reference.revision, "files": staged})
+            self.assertEqual(row["effective_model"], expected)
+            lineage = self.manifest["link_lineage"][f"inner_{role}"]
+            self.assertEqual((lineage["source"], lineage["target"]), (expected, expected))
         self.assertEqual(self.manifest["outer"], {
             edge: f"links/{edge}/weights.safetensors" for edge in ("outer_12", "outer_23", "outer_31")
         })

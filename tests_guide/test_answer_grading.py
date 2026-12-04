@@ -18,12 +18,12 @@ class TorchFreeImportTest(unittest.TestCase):
         code = (
             "import sys\n"
             "sys.modules['torch'] = None\n"
-            f"sys.path.insert(0, {str(INFERENCE_DIR)!r})\n"
+            f"sys.path[:0] = [{str(INFERENCE_DIR)!r}, {str(ROOT)!r}]\n"
             "import inference_utils.answer_grading as g\n"
             "assert g.grade_numeric('\\\\boxed{1}', 1.0)\n"
         )
         result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=INFERENCE_DIR,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

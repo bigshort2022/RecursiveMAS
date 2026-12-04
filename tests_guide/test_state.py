@@ -10,7 +10,7 @@ from unittest import mock
 from mas_guide import state as st
 from mas_guide.errors import StateError
 from mas_guide.variants import sequential_light as sl
-from recursive_mlx.results import identity
+from recursive_mas.contracts import identity
 
 INFERENCE = {
     "ssh": "mini",

@@ -55,10 +55,14 @@ def load_link(path, in_dim, out_dim=None):
     return module
 
 
+def project_link(module, x, output_dtype=None):
+    """Differentiable projection; boundary policy decides when to inspect values."""
+    y = module(x.astype(module.proj1.weight.dtype))
+    return y.astype(output_dtype) if output_dtype is not None else y
+
+
 def apply_link(module, x, output_dtype=None):
-    dtype = dict(tree_flatten(module.parameters()))["proj1.weight"].dtype
-    y = module(x.astype(dtype))
-    y = y.astype(output_dtype) if output_dtype is not None else y
+    y = project_link(module, x, output_dtype)
     if not mx.all(mx.isfinite(y)).item():
         raise ValueError("non-finite link output after dtype conversion")
     return y

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling==1.28.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "recursive-mas-mlx"
+version = "0.2.0"
+description = "Local RecursiveMAS semantic contracts and experimental MLX runtime"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+native = [
+  "mlx==0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "mlx-lm==0.31.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "transformers==5.16.1",
+  "tokenizers==0.23.2",
+  "safetensors==0.8.0",
+  "numpy==2.5.2",
+]
+training = [
+  "recursive-mas-mlx[native]==0.2.0",
+  "mlx-lm[train]==0.31.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+conversion = ["recursive-mas-mlx[native]==0.2.0", "torch==2.14.0"]
+
+[project.scripts]
+recursive-mas-mlx = "recursive_mlx.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["recursive_mas", "recursive_mlx"]

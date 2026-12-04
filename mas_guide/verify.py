@@ -21,7 +21,7 @@ from functools import partial
 from importlib import metadata
 from pathlib import Path
 
-from recursive_mlx.results import identity
+from recursive_mas.contracts import identity
 
 from . import evaluate, hfmeta
 from .errors import StateError

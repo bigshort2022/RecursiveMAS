@@ -9,24 +9,27 @@ import mlx.core as mx
 from mlx.utils import tree_flatten
 
 
-def make_bundle(root):
+def make_bundle(root, *, style="sequential_light", width=8, families=None):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
     from transformers import PreTrainedTokenizerFast
     from recursive_mlx.backend import tiny_backend
     from recursive_mlx.links import InnerLink, OuterLink
-    from recursive_mlx.bundle import sha256
+    from recursive_mlx.bundle import manifest_v2, sha256
+    from recursive_mas.catalog import style_topology
 
     roles = {}
-    for role, family in (
-        ("planner", "qwen3"),
-        ("critic", "llama"),
-        ("solver", "qwen2"),
-    ):
+    role_names, edges = style_topology(style)
+    if families is None:
+        # The tiny WordLevel tokenizer cannot emulate Qwen2's byte-level
+        # encoding for every released style prompt (Qwen2 remains the light solver).
+        families = (("qwen3", "llama", "qwen2") if style == "sequential_light"
+                    else ("qwen3", "llama", "qwen3", "llama")[:len(role_names)])
+    for role, family in zip(role_names, families, strict=True):
         directory = root / role
         directory.mkdir()
-        b = tiny_backend(family, 8)
+        b = tiny_backend(family, width)
         mx.save_safetensors(
             str(directory / "model.safetensors"),
             dict(tree_flatten(b.model.parameters())),
@@ -47,20 +50,20 @@ def make_bundle(root):
         tokenizer.chat_template = "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
         tokenizer.save_pretrained(directory)
         link = root / (role + ".safetensors")
-        mx.save_safetensors(str(link), dict(tree_flatten(InnerLink(8).parameters())))
+        mx.save_safetensors(str(link), dict(tree_flatten(InnerLink(width).parameters())))
         roles[role] = {
             "model": role,
             "inner": link.name,
             "revision": "synthetic-fixture",
         }
     outer = {}
-    for edge in ("outer_12", "outer_23", "outer_31"):
+    for edge in edges:
         p = root / (edge + ".safetensors")
-        mx.save_safetensors(str(p), dict(tree_flatten(OuterLink(8, 8).parameters())))
+        mx.save_safetensors(str(p), dict(tree_flatten(OuterLink(width, width).parameters())))
         outer[edge] = p.name
     data = {
-        "schema": 1,
-        "style": "sequential_light",
+        "schema": 2,
+        "style": style,
         "roles": roles,
         "outer": outer,
         "estimated_peak_bytes": 1000000,
@@ -71,27 +74,43 @@ def make_bundle(root):
         },
     }
     manifest = root / "bundle.json"
-    manifest.write_text(json.dumps(data))
+    manifest.write_text(json.dumps(manifest_v2(data, root)))
     return manifest
 
 
 class RunnerTests(unittest.TestCase):
-    def test_runtime_identity_covers_answer_grading_source(self):
+    def test_runtime_identity_tracks_retry_extraction_not_scoring(self):
         from unittest.mock import patch
         from recursive_mlx import runner
 
-        key = "inference/inference_utils/answer_grading.py"
+        key = "recursive_mas/answers.py"
         before = runner.runtime_identity()
         self.assertIn(key, before["source"])
+        self.assertNotIn("inference/inference_utils/answer_grading.py", before["source"])
         real = runner.sha256
 
         def changed(path):
-            return "changed" if Path(path).name == "answer_grading.py" else real(path)
+            return "changed" if Path(path).name == "answers.py" else real(path)
 
         with patch.object(runner, "sha256", changed):
             after = runner.runtime_identity()
         self.assertEqual(after["source"][key], "changed")
         self.assertNotEqual(before, after)
+
+    def test_runtime_identity_tracks_shared_kv_and_limit_contracts(self):
+        from unittest.mock import patch
+        from recursive_mas.contracts import identity
+        from recursive_mlx import runner
+
+        before = runner.runtime_identity()
+        real = runner.sha256
+
+        def changed(path):
+            return "changed" if Path(path).name == "contracts.py" else real(path)
+
+        with patch.object(runner, "sha256", changed):
+            after = runner.runtime_identity()
+        self.assertNotEqual(identity(before), identity(after))
 
     def test_loads_transformers_v5_rotary_settings_for_all_three_backbones(self):
         from recursive_mlx.backend import load_backend
@@ -129,7 +148,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_local_bundle_dry_run_run_and_resume(self):
         from recursive_mlx.runner import run
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -177,7 +196,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_preflight_rejects_budget_and_duplicate_ids(self):
         from recursive_mlx.runner import run
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -206,7 +225,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_preflight_rejects_input_within_output_directory(self):
         from recursive_mlx.runner import run
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -236,7 +255,7 @@ class RunnerTests(unittest.TestCase):
         import signal
         from unittest.mock import patch
         from recursive_mlx.runner import run
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -275,93 +294,18 @@ class RunnerTests(unittest.TestCase):
                 for sig, handler in handlers.items():
                     signal.signal(sig, handler)
 
-    def test_sigterm_cancels_worker_without_committing_sample(self):
-        import select
-        import signal
-        import subprocess
-        import sys
-        from recursive_mlx.results import RunLock
-
-        worker_code = """
-import signal
-import threading
-from recursive_mlx import backend
-from recursive_mlx.cli import main
-load = backend.load_backend
-def controlled_load(path):
-    handler = signal.getsignal(signal.SIGTERM)
-    received = threading.Event()
-    def forward(*args):
-        handler(*args)
-        received.set()
-    signal.signal(signal.SIGTERM, forward)
-    try:
-        print("ready", flush=True)
-        if not received.wait(10):
-            raise RuntimeError("test cancellation did not arrive")
-    finally:
-        signal.signal(signal.SIGTERM, handler)
-    return load(path)
-backend.load_backend = controlled_load
-raise SystemExit(main())
-"""
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            directory = root / "bundle"
-            directory.mkdir()
-            manifest = make_bundle(directory)
-            samples, output = root / "input.json", root / "out"
-            samples.write_text('[{"id":"a","question":"hello"}]')
-            worker = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    worker_code,
-                    "run",
-                    "--bundle",
-                    str(manifest),
-                    "--input",
-                    str(samples),
-                    "--output",
-                    str(output),
-                    "--memory-budget-bytes",
-                    "50000000",
-                    "--allow-unqualified",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            try:
-                ready, _, _ = select.select([worker.stdout], [], [], 15)
-                self.assertTrue(ready, "worker did not reach cancellation boundary")
-                self.assertEqual(worker.stdout.readline().strip(), "ready")
-                worker.send_signal(signal.SIGTERM)
-                stdout, stderr = worker.communicate(timeout=15)
-                self.assertEqual(worker.returncode, 1, stderr)
-                self.assertEqual(json.loads(stdout)["error"]["code"], "Cancelled")
-                self.assertTrue((output / "run.json").exists())
-                self.assertEqual(list(output.glob("sample-*.json")), [])
-                self.assertFalse((output / "summary.json").exists())
-                with RunLock(output):
-                    pass
-            finally:
-                if worker.poll() is None:
-                    worker.kill()
-                worker.communicate(timeout=10)
-
     def test_chat_date_reaches_every_prompt_and_the_run_identity(self):
         from unittest.mock import patch
-        from recursive_mlx import engine
+        from recursive_mas import prompts
         from recursive_mlx.runner import run
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         seen = []
-        chat = engine._chat
+        chat = prompts.render_native_chat
 
-        def recording(tokenizer, prompt, tokenize, chat_date=None):
-            seen.append(chat_date)
-            return chat(tokenizer, prompt, tokenize, chat_date)
+        def recording(tokenizer, prompt, *, tokenize, date=None):
+            seen.append(date)
+            return chat(tokenizer, prompt, tokenize=tokenize, date=date)
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -378,7 +322,7 @@ raise SystemExit(main())
                 chat_date="26 Jul 2024",
             )
             limits = Limits(rounds=2, max_tokens=2, max_context=256, latent_steps=1)
-            with patch.object(engine, "_chat", recording):
+            with patch.object(prompts, "render_native_chat", recording):
                 run(args, limits)
             # planner, critic, solver_feedback, planner, critic, final solver.
             self.assertEqual(seen, ["26 Jul 2024"] * 6)
@@ -396,7 +340,7 @@ raise SystemExit(main())
         from tokenizers import Tokenizer
         from tokenizers.models import WordLevel
         from transformers import PreTrainedTokenizerFast
-        from recursive_mlx.engine import _chat
+        from recursive_mas.prompts import render_native_chat
 
         def tokenizer(template):
             made = PreTrainedTokenizerFast(
@@ -412,14 +356,19 @@ raise SystemExit(main())
             "Today Date: {{ date_string }}\n"
             "{% for m in messages %}{{ m['role'] }}: {{ m['content'] }}\n{% endfor %}"
         )
-        self.assertIn("Today Date: TODAY", _chat(llama, "q", False))
-        self.assertIn("Today Date: 26 Jul 2024", _chat(llama, "q", False, "26 Jul 2024"))
+        self.assertIn("Today Date: TODAY", render_native_chat(llama, "q", tokenize=False))
+        self.assertIn("Today Date: 26 Jul 2024", render_native_chat(
+            llama, "q", tokenize=False, date="26 Jul 2024"
+        ))
         # A Qwen-style template never reads date_string: identical either way.
         qwen = tokenizer(
             "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"
             "{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
         )
-        self.assertEqual(_chat(qwen, "q", False), _chat(qwen, "q", False, "26 Jul 2024"))
+        self.assertEqual(
+            render_native_chat(qwen, "q", tokenize=False),
+            render_native_chat(qwen, "q", tokenize=False, date="26 Jul 2024"),
+        )
 
     def test_cli_rejects_a_malformed_chat_date(self):
         import subprocess

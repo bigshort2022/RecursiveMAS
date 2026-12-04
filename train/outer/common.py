@@ -19,7 +19,7 @@ from transformers import (
     get_cosine_schedule_with_warmup,
 )
 
-from mas_prompt import (
+from recursive_mas.prompts import (
     PLANNER_SLOT,
     REFINED_SLOT,
     SYSTEM_PROMPT,

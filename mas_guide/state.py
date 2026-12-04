@@ -7,7 +7,8 @@ import fcntl
 import json
 from pathlib import Path, PurePosixPath
 
-from recursive_mlx.results import atomic_json, identity
+from recursive_mas.contracts import identity
+from recursive_mlx.results import atomic_json
 
 from .errors import StateError
 from .steps import WORKSTATION_REPO, validate_receipt
