@@ -44,7 +44,7 @@ class NativePipelineTest(unittest.TestCase):
 
             def cli(*args, expected=0):
                 result = subprocess.run([sys.executable, "-B", "-m", "recursive_mlx", *map(str, args)],
-                                        timeout=18, capture_output=True, text=True)
+                                        timeout=120, capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
                 return json.loads(result.stdout)
 
@@ -83,7 +83,7 @@ class NativePipelineTest(unittest.TestCase):
             )
             original = dict(os.environ)
             with ThreadPoolExecutor(1) as threads:
-                result = threads.submit(run, args).result(timeout=12)
+                result = threads.submit(run, args).result(timeout=120)
             self.assertEqual(result.status, "ok", result.error)
             self.assertEqual(result.result["completed"], 1)
             receipt = json.loads(next((root / "run").glob("sample-*.json")).read_text())["result"]

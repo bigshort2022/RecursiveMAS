@@ -68,6 +68,28 @@ class ReferenceCliTest(unittest.TestCase):
             self.assertEqual(result.samples[0].raw_output, "\\boxed{1}")
             self.assertIsNone(result.samples[1].pred_answer_parsed)
 
+    def test_main_writes_family_transcript_to_stderr_when_the_run_fails(self):
+        import contextlib
+        import io
+
+        def boundary(args, paths, *, dataset_loader, report):
+            report("[solver] sample 3 produced no boxed answer")
+            raise RuntimeError("family failed")
+
+        module = SimpleNamespace(build_parser=lambda **_: argparse.ArgumentParser(), execute=boundary)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_sources(root)
+            overrides = [arg for key in ("planner", "critic", "solver", "outer")
+                         for arg in ("--ckpt_override", f"{key}={root / key}")]
+            stderr, stdout = io.StringIO(), io.StringIO()
+            with patch.object(run, "_family_module", return_value=module), \
+                    contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout), \
+                    self.assertRaisesRegex(RuntimeError, "family failed"):
+                run.main(["--style", "sequential_light", "--dataset", "math500", *overrides])
+        self.assertIn("[solver] sample 3 produced no boxed answer", stderr.getvalue())
+        self.assertNotIn("sample 3", stdout.getvalue())
+
 
 @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ("torch", "datasets", "transformers")),
                      "reference family fixture requires torch, datasets and transformers")

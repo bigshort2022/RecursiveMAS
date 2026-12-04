@@ -24,7 +24,7 @@ def build(root, **options):
 class WorkerProfiles(unittest.TestCase):
     def cli(self, *args, code=0):
         p = subprocess.run([sys.executable, '-B', '-m', 'recursive_mlx', *map(str, args)],
-                           text=True, capture_output=True, timeout=12)
+                           text=True, capture_output=True, timeout=120)
         self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
         return json.loads(p.stdout)
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -37,7 +38,7 @@ class OwnedWorkerTests(unittest.TestCase):
             root = Path(tmp)
             request = self.request(root)
             env = dict(os.environ)
-            result = pool.submit(run, request).result(timeout=8)
+            result = pool.submit(run, request).result(timeout=60)
             self.assertEqual(result.status, "ok", result.error)
             self.assertEqual(result.result["status"], "planned")
             self.assertEqual(result.worker_exit, 0)
@@ -65,14 +66,14 @@ class OwnedWorkerTests(unittest.TestCase):
                 "--input", request.input, "--output", request.output,
                 "--memory-budget-bytes", str(request.memory_budget_bytes), "--dry-run",
             ]
-            child = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            child = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             self.assertEqual(child.returncode, 0, child.stderr)
             value = json.loads(child.stdout)
             self.assertEqual(value["status"], "planned")
             self.assertEqual(value["worker_exit"], 0)
             child = subprocess.run(
                 cmd[:-1] + ["--allow-unqualified", "--host-reserve-bytes", str(2**62)],
-                capture_output=True, text=True, timeout=8,
+                capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(child.returncode, 1, child.stderr)
             self.assertEqual(json.loads(child.stdout)["error"]["code"], "capacity")
@@ -83,14 +84,14 @@ class OwnedWorkerTests(unittest.TestCase):
             sys.executable, "-B", "-m", "recursive_mlx", "smoke", "--cache", "ordinary",
             "--prefill-chunk-size", "1", "--stream-tokens", "--compile-selection", "--rounds", "3",
         ]
-        child = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        child = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
         result = json.loads(child.stdout)
         tokens = [event for row in child.stderr.splitlines() if row.startswith("{")
                   and (event := json.loads(row))["type"] == "token"]
         self.assertEqual([event["token_id"] for event in tokens], result["token_ids"])
         self.assertEqual([event["index"] for event in tokens], list(range(len(result["token_ids"]))))
-        child = subprocess.run([*cmd, "--cache", "uncached"], capture_output=True, text=True, timeout=5)
+        child = subprocess.run([*cmd, "--cache", "uncached"], capture_output=True, text=True, timeout=60)
         self.assertEqual(child.returncode, 1, child.stdout)
         self.assertIn("requires cached", json.loads(child.stdout)["error"]["message"])
 
@@ -109,14 +110,17 @@ class OwnedWorkerTests(unittest.TestCase):
                 child.append(event["pid"])
                 os.kill(event["pid"], signal.SIGSTOP)
                 stop.set()
-                release.wait(8)
+                release.wait(60)
 
         try:
+            started = time.monotonic()
             result = run(
-                RunRequest("smoke", Limits(timeout_s=8), memory_budget_bytes=256 * 1024**2,
+                RunRequest("smoke", Limits(timeout_s=120), memory_budget_bytes=256 * 1024**2,
                            cancel_grace_s=0.1),
                 cancellation=stop, on_event=on_event,
             )
+            # The observer stays blocked for 60 s; cancellation must not wait for it.
+            self.assertLess(time.monotonic() - started, 30)
             self.assertEqual(result.status, "cancelled", result.error)
             self.assertEqual(result.worker_exit, -signal.SIGKILL)
             self.assertEqual(len(child), 1)

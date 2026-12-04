@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "RecursiveMAS paired benchmark protocol v2",
+  "$comment": "recursive_mlx.benchmark.protocol.load_protocol is authoritative and also enforces rules JSON Schema cannot express: integer fields reject integer-valued floats such as 1.0; warm block prompt IDs are distinct across all blocks and total at most 1000; warmups are disjoint from warm prompts; chunk_size is at most limits.max_context; the arms differ on exactly the comparison axis; a chunk comparison needs an unchunked, unpacked baseline; a kv comparison needs an ordinary baseline and, for kv4/kv8, an explicit shared chunk size.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "comparison", "arms", "input", "input_sha256", "chat_date", "task", "synthetic", "seed", "warmups", "warm_blocks", "cold_prompts", "limits", "memory_budget_bytes", "reserve_bytes"],
@@ -22,25 +23,29 @@
     "seed": {"type": "integer"},
     "warmups": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
     "warm_blocks": {"type": "array", "minItems": 1, "maxItems": 64,
-                    "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}},
+                    "items": {"type": "array", "minItems": 1, "maxItems": 1000, "uniqueItems": true,
+                              "items": {"$ref": "#/$defs/id"}}},
     "cold_prompts": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
     "limits": {
       "type": "object",
       "additionalProperties": false,
       "required": ["rounds", "latent_steps", "max_tokens", "max_context", "max_samples", "timeout_s"],
       "properties": {
-        "rounds": {"$ref": "#/$defs/positive"}, "latent_steps": {"$ref": "#/$defs/positive"},
-        "max_tokens": {"$ref": "#/$defs/positive"}, "max_context": {"$ref": "#/$defs/positive"},
-        "max_samples": {"$ref": "#/$defs/positive"}, "timeout_s": {"type": "number", "exclusiveMinimum": 0}
+        "rounds": {"type": "integer", "minimum": 1, "maximum": 16},
+        "latent_steps": {"type": "integer", "minimum": 1, "maximum": 256},
+        "max_tokens": {"type": "integer", "minimum": 1, "maximum": 4096},
+        "max_context": {"type": "integer", "minimum": 1, "maximum": 32768},
+        "max_samples": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "timeout_s": {"type": "number", "exclusiveMinimum": 0}
       }
     },
-    "memory_budget_bytes": {"$ref": "#/$defs/positive"},
-    "reserve_bytes": {"$ref": "#/$defs/positive"}
+    "memory_budget_bytes": {"$ref": "#/$defs/bytes"},
+    "reserve_bytes": {"$ref": "#/$defs/bytes"}
   },
   "$defs": {
     "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "id": {"type": "string", "minLength": 1, "maxLength": 256},
-    "positive": {"type": "integer", "minimum": 1},
+    "bytes": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
     "arm": {
       "type": "object",
       "additionalProperties": false,
@@ -53,7 +58,9 @@
         "chunk_size": {"type": ["integer", "null"], "minimum": 1},
         "compile_selection": {"type": "boolean"},
         "solver_only": {"type": "boolean"}
-      }
+      },
+      "if": {"properties": {"cache": {"const": "uncached"}}},
+      "then": {"properties": {"chunk_size": {"type": "null"}}}
     }
   }
 }

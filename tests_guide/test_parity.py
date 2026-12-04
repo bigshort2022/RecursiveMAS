@@ -504,8 +504,25 @@ class ReferenceRunTest(unittest.TestCase):
             self.reference()
         self.assertEqual(ctx.exception.code, "output_exists")
 
-    def test_dry_run_validates_inputs_without_importing_runner(self):
-        with mock.patch.object(parity, "_reference_runner", side_effect=AssertionError("must not import")):
+    def test_other_root_must_share_the_imported_recursive_mas_contracts(self):
+        import shutil
+
+        other = self.root / "checkout"
+        ignore = shutil.ignore_patterns("__pycache__")
+        for package in ("inference", "recursive_mas"):
+            shutil.copytree(ROOT / package, other / package, ignore=ignore)
+        planned = parity.reference(self.out, other, sources=self.sources, math500=self.math500, dry_run=True)
+        self.assertEqual(planned["status"], "planned")
+        prompts = other / "recursive_mas" / "prompts.py"
+        prompts.write_text(prompts.read_text() + "\nEDITED = True\n")
+        with self.assertRaises(StateError) as ctx:
+            parity.reference(self.out, other, sources=self.sources, math500=self.math500)
+        self.assertEqual(ctx.exception.code, "reference_mismatch")
+        self.boundary.assert_not_called()
+        self.assertFalse(self.out.parent.exists())
+
+    def test_dry_run_validates_inputs_without_invoking_runner(self):
+        with mock.patch.object(parity, "_reference_runner", side_effect=AssertionError("must not invoke")):
             report = self.reference(dry_run=True)
         self.assertEqual(report["status"], "planned")
         self.assertEqual(report["inputs"]["math500"]["sha256"],

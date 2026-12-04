@@ -124,6 +124,22 @@ class QuantizationTests(unittest.TestCase):
                     self.assertEqual(down["stored_shape"], [64, 80])
                     self.assertEqual(down["exclusion"], "non_group_divisible")
                     self.assertIsInstance(loaded.model.model.layers[0].mlp.down_proj, nn.Linear)
+                    # Independent oracle: every stored affine group reproduces its float source
+                    # group within one quantization step of that group's own range.
+                    float_weights = {}
+                    for shard in source.glob("*.safetensors"):
+                        float_weights.update(mx.load(str(shard)))
+                    packed = [(name, module) for name, module in loaded.model.named_modules()
+                              if isinstance(module, (nn.QuantizedLinear, nn.QuantizedEmbedding))]
+                    self.assertTrue(packed)
+                    for name, module in packed:
+                        original = float_weights[f"{name}.weight"]
+                        restored = mx.dequantize(module.weight, module.scales, module.biases,
+                                                 group_size=64, bits=bits)
+                        groups = original.reshape(-1, 64)
+                        step = (groups.max(axis=1, keepdims=True) - groups.min(axis=1, keepdims=True)) / (2**bits - 1)
+                        error = mx.abs(restored.reshape(-1, 64) - groups)
+                        self.assertTrue(mx.all(error <= step + 1e-6).item(), name)
                     self.assertEqual(record["coverage"]["stored_bytes"], sum(
                         v.nbytes for _, v in tree_flatten(loaded.model.parameters())
                     ))

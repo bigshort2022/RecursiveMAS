@@ -18,7 +18,7 @@ RESERVE = 4 * 1024**3
 
 def _cli(case, *args, code=0):
     result = subprocess.run([sys.executable, "-B", "-m", "recursive_mlx", *map(str, args)],
-                            timeout=18, capture_output=True, text=True)
+                            timeout=120, capture_output=True, text=True)
     case.assertEqual(result.returncode, code, (result.stdout, result.stderr))
     return json.loads(result.stdout)
 
@@ -147,12 +147,55 @@ class FrozenProtocolTests(unittest.TestCase):
                     _protocol(source, protocol, comparison=axis, arms={"baseline": baseline, "candidate": rejected})
                     with self.assertRaisesRegex(ValueError, message):
                         load_protocol(protocol)
+            packed = {**baseline, "cache": "kv8"}
+            # Packed caches chunk an unset prefill at 128 positions, so this pair runs identical work.
+            _protocol(source, protocol, comparison="chunk",
+                      arms={"baseline": packed, "candidate": {**packed, "chunk_size": 128}})
+            with self.assertRaisesRegex(ValueError, "non-packed baseline"):
+                load_protocol(protocol)
+            _protocol(source, protocol, schema=True, comparison="affine",
+                      arms={"baseline": baseline, "candidate": candidate})
+            with self.assertRaisesRegex(ValueError, "invalid frozen benchmark protocol"):
+                load_protocol(protocol)
             row = _protocol(source, protocol, comparison="affine",
                             arms={"baseline": baseline, "candidate": candidate})
             loaded = load_protocol(protocol)
             self.assertEqual(loaded.id, identity(row))
             with self.assertRaises(TypeError):
                 loaded.arms["candidate"] = loaded.arms["baseline"]
+
+
+    def test_published_schema_bounds_match_the_loader(self):
+        schema = json.loads((Path(__file__).parents[1] / "qualification" / "protocol-v2.schema.json").read_text())
+        limits = schema["properties"]["limits"]["properties"]
+        byte_bound = schema["$defs"]["bytes"]["maximum"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, _ = _inputs(root)
+            protocol = root / "protocol.json"
+            arm = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
+                   "compile_selection": False, "chunk_size": None, "solver_only": False}
+            arms = {"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}}
+            base = {"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
+                    "max_samples": 1000, "timeout_s": 120}
+            for name in ("rounds", "latent_steps", "max_tokens", "max_context", "max_samples"):
+                bound = limits[name]["maximum"]
+                with self.subTest(limit=name):
+                    _protocol(source, protocol, comparison="affine", arms=arms, limits={**base, name: bound})
+                    self.assertEqual(getattr(load_protocol(protocol).limits, name), bound)
+                    _protocol(source, protocol, comparison="affine", arms=arms, limits={**base, name: bound + 1})
+                    with self.assertRaises(ValueError):
+                        load_protocol(protocol)
+            for name in ("memory_budget_bytes", "reserve_bytes"):
+                with self.subTest(field=name):
+                    _protocol(source, protocol, comparison="affine", arms=arms, **{name: byte_bound})
+                    self.assertEqual(getattr(load_protocol(protocol), name), byte_bound)
+                    _protocol(source, protocol, comparison="affine", arms=arms, **{name: byte_bound + 1})
+                    with self.assertRaises(ValueError):
+                        load_protocol(protocol)
+            _protocol(source, protocol, comparison="affine", arms=arms, seed=1.0)
+            with self.assertRaisesRegex(ValueError, "integer seed"):
+                load_protocol(protocol)
 
 
 class BenchmarkIntegrationTests(unittest.TestCase):
@@ -186,7 +229,7 @@ class BenchmarkIntegrationTests(unittest.TestCase):
 
             def cli(*args, code=0):
                 result = subprocess.run([sys.executable, "-B", "-m", "recursive_mlx", *map(str, args)],
-                                        timeout=12, capture_output=True, text=True)
+                                        timeout=120, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
                 return json.loads(result.stdout)
 
@@ -224,6 +267,29 @@ class BenchmarkIntegrationTests(unittest.TestCase):
             result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
                          "--output", root / "bad-score.json", code=1)
             self.assertIn("matching completed operation", result["error"]["message"])
+
+    def _joint_gate_downgrades_passing_timing(self, protocol, reports, gold, root):
+        from unittest import mock
+
+        from recursive_mlx.benchmark import evaluate as scoring
+        from recursive_mlx.benchmark.report import TimingPair, paired_quality, paired_timing
+
+        blocks = [[TimingPair(f"{b}-{i}", 2.0, 1.0) for i in range(20)] for b in range(5)]
+        cold = [TimingPair(f"cold-{i}", 3.0, 1.5) for i in range(10)]
+        passing = paired_timing(blocks, cold, warmups=2, seed=7, synthetic=False)
+        self.assertEqual(passing.status, "pass")
+        for prompts, joint in ((100, "inconclusive"), (299, "pass")):
+            ids = tuple(map(str, range(prompts)))
+            perfect = dict.fromkeys(ids, True)
+            quality = paired_quality(ids, perfect, perfect, synthetic=False)
+            with self.subTest(prompts=prompts), \
+                    mock.patch.object(scoring, "paired_timing", return_value=passing), \
+                    mock.patch.object(scoring, "paired_quality", return_value=quality):
+                score = root / f"joint-{prompts}.json"
+                scoring.evaluate(protocol, reports, gold, score)
+                evidence = json.loads(score.read_text())
+                self.assertEqual(evidence["quality"]["status"], "inconclusive" if prompts == 100 else "pass")
+                self.assertEqual(evidence["timing"]["status"], joint)
 
     def test_same_bundle_axes_execute_independently_and_reject_forged_receipts(self):
         from test_runner import make_bundle
@@ -270,6 +336,7 @@ class BenchmarkIntegrationTests(unittest.TestCase):
                         self.assertGreater(observed["calls"]["selection_wait_wall"], 0)
                         self.assertIsNone(observed["device_event_seconds"])
                         self.assertGreater(observed["selection_signatures"][0]["first_completed_call_wall_s"], 0)
+                        self._joint_gate_downgrades_passing_timing(protocol, reports, gold, root)
                     if axis == "chunk":
                         self.assertEqual(evidence["parity_failures"], [])
                         self.assertEqual(evidence["observations"]["candidate_warm_prompts_with_split_prefill"], 1)

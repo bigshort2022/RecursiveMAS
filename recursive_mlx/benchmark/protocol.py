@@ -194,19 +194,17 @@ def _arms(raw, parent, limits):
         raise ValueError("lossy KV comparison requires a shared explicit prefill chunk size")
     if axis == "compile" and baseline.compile_selection:
         raise ValueError("compile comparison requires eager baseline and compiled candidate")
-    if axis == "chunk" and baseline.chunk_size is not None:
-        raise ValueError("chunk comparison requires non-chunked baseline and chunked candidate")
+    if axis == "chunk" and (baseline.chunk_size is not None or baseline.cache in _PACKED_CACHE):
+        raise ValueError("chunk comparison requires a non-chunked, non-packed baseline and chunked candidate")
     return arms
 
 
 def load_protocol(path):
     path = Path(path).resolve()
     raw = _json(path, 1024**2, object_pairs_hook=_unique)
-    if type(raw) is not dict or raw.get("schema") not in (1, 2):
+    if type(raw) is not dict or type(raw.get("schema")) is not int or raw["schema"] not in (1, 2):
         raise ValueError("invalid frozen benchmark protocol fields")
-    schema = 2 if raw["schema"] == 2 else 1
-    if schema == 2 and type(raw["schema"]) is not int:
-        raise ValueError("invalid frozen benchmark protocol version")
+    schema = raw["schema"]
     extra = {"bundle", "bundle_id", "policies"} if schema == 1 else {"comparison", "arms"}
     if not _COMMON_FIELDS | extra <= raw.keys() <= _COMMON_FIELDS | extra | ({"style"} if schema == 2 else set()):
         raise ValueError("invalid frozen benchmark protocol fields")

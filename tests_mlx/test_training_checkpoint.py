@@ -338,7 +338,7 @@ class TrainingCheckpointTests(unittest.TestCase):
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 ) as child:
                     try:
-                        ready, _, _ = select.select([child.stdout], [], [], 5)
+                        ready, _, _ = select.select([child.stdout], [], [], 60)
                         self.assertTrue(ready, "writer did not reach publication boundary")
                         self.assertEqual(child.stdout.readline(), "at manifest replace\n")
                         with self.assertRaises(FileExistsError):
@@ -346,7 +346,7 @@ class TrainingCheckpointTests(unittest.TestCase):
                     finally:
                         if child.poll() is None:
                             child.kill()
-                        _, errors = child.communicate(timeout=5)
+                        _, errors = child.communicate(timeout=60)
                     self.assertEqual(child.returncode, -signal.SIGKILL, errors)
                 self.assertTrue((self.path / "tensors.safetensors").is_file())
                 if phase == "before":

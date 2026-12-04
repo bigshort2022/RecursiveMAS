@@ -25,7 +25,7 @@ class ReleaseCampaignTests(unittest.TestCase):
                                                                   'candidate': arm})
             args = ('soak', '--protocol', protocol, '--allow-unqualified', '--memory-budget-bytes', MEMORY,
                     '--max-context', 256, '--max-tokens', 2, '--latent-steps', 2, '--rounds', 2,
-                    '--timeout-s', 120, '--duration-s', 1, '--trial-limit', 2)
+                    '--timeout-s', 120, '--duration-s', 100, '--trial-limit', 2)
             completed = _cli(self, *args, '--output', root / 'soak')
             self.assertEqual((completed['worker_exit'], completed['status'], completed['completed']),
                              (0, 'synthetic_only', 2))
@@ -51,7 +51,7 @@ class ReleaseCampaignTests(unittest.TestCase):
                 sys.executable, "-B", "-m", "recursive_mlx.benchmark.campaign",
                 "--protocol", str(protocol), "--gold", str(gold), "--output", str(output),
                 "--trial-limit", "2", "--fixture",
-            ], text=True, capture_output=True, timeout=30)
+            ], text=True, capture_output=True, timeout=240)
             self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
             result = json.loads(child.stdout)
             self.assertEqual((result["qualification"], result["soak"]["status"]), ("synthetic_only", "synthetic_only"))

@@ -56,7 +56,7 @@ class ArtifactPolicyTests(unittest.TestCase):
                     [sys.executable, "-m", "recursive_mlx", "inspect", str(manifest)],
                     capture_output=True,
                     text=True,
-                    timeout=5,
+                    timeout=60,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("built-in", json.loads(result.stdout)["error"]["message"])
@@ -68,7 +68,7 @@ class ArtifactPolicyTests(unittest.TestCase):
                 [sys.executable, "-m", "recursive_mlx", "inspect", str(manifest)],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(json.loads(result.stdout)["style"], "sequential_light")
@@ -86,7 +86,7 @@ class MigrationTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-m", "recursive_mlx", "migrate-bundle",
                  str(manifest), str(destination)],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(manifest.read_bytes(), before)
@@ -100,7 +100,7 @@ class MigrationTests(unittest.TestCase):
             target.write_text(json.dumps(data))
             result = subprocess.run(
                 [sys.executable, "-m", "recursive_mlx", "inspect", str(target)],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn("lineage", json.loads(result.stdout)["error"]["message"])

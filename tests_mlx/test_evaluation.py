@@ -118,7 +118,8 @@ class PairedQualityTests(unittest.TestCase):
 
     def test_zero_loss_qualification_requires_independent_prompt_count(self):
         ids = tuple(str(i) for i in range(500))
-        for n, status in ((50, "inconclusive"), (298, "inconclusive"),
+        # Zero losses pass only when 1 - 0.05**(1/n) <= 0.01, i.e. n >= 299.
+        for n, status in ((50, "inconclusive"), (100, "inconclusive"), (298, "inconclusive"),
                           (299, "pass"), (500, "pass")):
             with self.subTest(n=n):
                 selected = ids[:n]

@@ -7,7 +7,7 @@ on:
       - 'tests_mlx/**'
       - '.github/workflows/contracts.yml'
   push:
-    branches: ['fm/recursivemas-mlx-production']
+    branches: ['main', 'feat/recursivemas-guided-workflow', 'fm/recursivemas-mlx-production']
 
 permissions:
   contents: read

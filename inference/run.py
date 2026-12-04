@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import io
+from functools import partial
 from importlib import import_module
 import os
 import sys
@@ -230,7 +232,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("MAS_FORCE_DISABLE_TORCHVISION", "1")
     args = parse_args(argv, report=print)
     print(f"[run] style={args.style} dataset={args.dataset} rounds={args.num_recursive_rounds} batch_size={args.batch_size} latent_length={args.latent_length} max_new_tokens={args.max_new_tokens}")
-    result = execute(args)
+    transcript = io.StringIO()
+    try:
+        result = execute(args, report=partial(print, file=transcript))
+    except BaseException:
+        sys.stderr.write(transcript.getvalue())
+        raise
     print(f"[result] {result.metric_name}={result.metric_percent:.2f}%")
     return 0
 

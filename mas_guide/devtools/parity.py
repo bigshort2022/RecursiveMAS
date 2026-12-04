@@ -279,6 +279,22 @@ def _checkpoint_overrides(sources):
     return overrides
 
 
+def _check_shared_contracts(run_py):
+    """The reference imports recursive_mas by absolute name, so --root must match the installed copy."""
+    import recursive_mas
+
+    def sources(directory):
+        return {path.relative_to(directory).as_posix(): path.read_bytes()
+                for path in sorted(directory.glob("*.py"))}
+
+    installed = Path(recursive_mas.__file__).resolve().parent
+    checkout = run_py.parent.parent / "recursive_mas"
+    if not checkout.is_dir() or sources(checkout) != sources(installed):
+        raise StateError("reference_mismatch", (
+            f"{checkout} differs from the imported {installed}; run the reference from the --root checkout"
+        ))
+
+
 @contextmanager
 def _reference_runner(run_py):
     from inference import run
@@ -311,6 +327,7 @@ def reference(out, root, *, sources, math500, dry_run=False):
     run_py = Path(root).resolve() / "inference" / "run.py"
     if not run_py.is_file():
         raise StateError("not_a_repo", f"{run_py} does not exist; pass --root <repo>")
+    _check_shared_contracts(run_py)
     log_path = out.with_suffix(".log")
     refuse_existing(log_path)
     rows = load_math500(math500)
