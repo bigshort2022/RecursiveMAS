@@ -296,6 +296,16 @@ def evaluate(protocol_path, reports, gold_path, output):
                 "speed_claim": "not_established",
             },
         )
+        if protocol.comparison == "pytorch":
+            torch = runtime_anchor["runtime"]["pytorch_reference"] if runtime_anchor else None
+            result["pytorch_baseline"] = None if torch is None else {
+                key: torch[key] for key in ("device", "num_threads", "num_interop_threads", "attention", "cache_policy")
+            } | {"label": (
+                f"torch-{torch['device']} reference with intra-op threads={torch['num_threads']} and inter-op "
+                f"threads={torch['num_interop_threads']}, eager and uncached, versus Metal MLX: a constrained "
+                "diagnostic/reference configuration, not tuned PyTorch performance. Timing ratios describe only "
+                "these recorded configurations, not a general PyTorch, C++ or language speedup."
+            )}
     if output.exists() or output.is_symlink():
         raise ValueError("evaluation output must be new")
     private_directory(output.parent)

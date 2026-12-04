@@ -74,6 +74,7 @@ def _arm_result(protocol, trial, result):
     stages = result.get("stages")
     if type(stages) is not list or not all(isinstance(s, dict) for s in stages):
         raise ValueError("benchmark requires structured stage results")
+    retry_role = f"{FINAL_ROLE[protocol.style]}_answer_retry"
     if protocol.style in ("sequential_light", "sequential_scaled"):
         expected_stages = []
         if not arm.solver_only:
@@ -82,8 +83,6 @@ def _arm_result(protocol, trial, result):
                 if index < limits.rounds:
                     expected_stages.append(("solver_feedback", index))
         expected_stages.append(("solver", limits.rounds))
-        if result.get("answer_retry") is True:
-            expected_stages.append(("solver_answer_retry", limits.rounds))
     else:
         roles, _ = style_topology(protocol.style)
         final = FINAL_ROLE[protocol.style]
@@ -96,12 +95,15 @@ def _arm_result(protocol, trial, result):
                 expected_stages.append((final, index))
         if protocol.style != "mixture":
             # Replay can start a fresh decode chunk after each frozen result.
-            decode_chunks = sum(s.get("phase") == "decode" for s in result.get("stages", ()))
+            decode_chunks = sum(s.get("phase") == "decode" and s.get("role") != retry_role
+                                for s in result.get("stages", ()))
             if not 1 <= decode_chunks <= (6 if protocol.style == "deliberation" else 1):
                 raise ValueError("benchmark has an invalid number of style decode stages")
             expected_stages.extend([(final, limits.rounds)] * decode_chunks)
-        if result.get("style") != protocol.style or result.get("answer_retry"):
+        if result.get("style") != protocol.style:
             raise ValueError("benchmark did not execute the frozen collaboration style")
+    if result.get("answer_retry") is True:
+        expected_stages.append((retry_role, limits.rounds))
     tokens, retry_tokens = result.get("token_ids"), result.get("retry_token_ids")
     backend = "mlx" if arm.backend == "mlx" else "torch"
     if (result.get("backend") != backend or result.get("cache_policy") != arm.cache
@@ -119,13 +121,13 @@ def _arm_result(protocol, trial, result):
         raise ValueError("benchmark result does not match its executed arm")
     kv_bits = AFFINE_KV.get(arm.cache)
     for stage in stages:
-        latent = stage.get("phase") != "decode" if "phase" in stage else stage["role"] not in ("solver", "solver_answer_retry")
+        latent = stage.get("phase") != "decode" if "phase" in stage else stage["role"] not in ("solver", retry_role)
         cached = kv_bits is not None or arm.cache in ("ordinary", "latent" if latent else "decode")
         consumed, positions, allocated, chunks = (stage.get(k) for k in (
             "consumed_positions", "decoder_positions", "cache_bytes", "prefill_chunks",
         ))
         count = stage.get("output_tokens", 0)
-        if not latent and (not 1 <= count <= (ANSWER_RETRY_MAX_NEW_TOKENS if stage["role"] == "solver_answer_retry"
+        if not latent and (not 1 <= count <= (ANSWER_RETRY_MAX_NEW_TOKENS if stage["role"] == retry_role
                                               else limits.max_tokens)):
             raise ValueError("benchmark decode stage did not record bounded output tokens")
         effective_chunk = arm.chunk_size or (128 if kv_bits is not None else limits.max_context)
@@ -147,7 +149,7 @@ def _arm_result(protocol, trial, result):
     final_tokens = sum(s.get("output_tokens", 0) for s in stages
                        if s["role"] == final_stage and s["round"] == limits.rounds)
     if final_tokens != len(tokens) or sum(s.get("output_tokens", 0) for s in stages
-                                         if s["role"] == "solver_answer_retry") != len(retry_tokens):
+                                         if s["role"] == retry_role) != len(retry_tokens):
         raise ValueError("benchmark emitted tokens differ from stage accounting")
 
 

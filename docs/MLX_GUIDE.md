@@ -175,7 +175,7 @@ uses today's date, as the PyTorch reference does.
 
 Outputs:
 - `run.json`: source/configuration/dependency/input identity.
-- `sample-*.json`: immutable per-sample receipt with integrity hash and timings. `token_ids` holds the main solver decode only. `text` is the stripped solver output; when that output has no `\boxed{}` answer, the reference answer retry runs and `text` becomes the solver output plus `\nFinal Answer: \boxed{` plus the retry tokens. `answer_retry` records whether a retry ran, and `retry_token_ids` holds its tokens.
+- `sample-*.json`: immutable per-sample receipt with integrity hash and timings. `token_ids` holds the main solver decode only. `text` is the stripped solver output; when that output has no `\boxed{}` answer (math) or option letter (choice), the reference answer retry runs on the style's final decoder and `text` becomes that output plus `\nFinal Answer: \boxed{` (or `\nFinal Choice: \boxed{`) plus at most 16 retry tokens. `answer_retry` records whether a retry ran, and `retry_token_ids` holds its tokens.
 - `summary.json`: completed count and resume count; includes the MLX peak counter when
   this invocation executed models. A receipt-only resume reconstructs this summary without
   loading models and does not invent a peak-memory measurement.

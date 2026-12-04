@@ -232,6 +232,83 @@ class NativeStyleTests(unittest.TestCase):
         self.assertEqual(result.token_ids, (0,))
         self.assertEqual(result.text, "answer")
 
+    def test_style_final_output_runs_the_reference_task_answer_retry(self):
+        """Oracle: inference_mas.run_answer_retry_stage appends 'Final Answer/Choice: \\boxed{' and
+        decodes at most 16 greedy tokens only when no boxed answer (math) or option letter (choice) exists."""
+        import mlx.core as mx
+        from types import SimpleNamespace
+
+        from recursive_mlx.benchmark.measure import _arm_result
+        from recursive_mlx.runner import execute_sample
+
+        pieces = {1: "so the answer is 42", 2: "\\boxed{42}", 3: "\\boxed{B}", 4: "42", 5: "}", 6: "B"}
+
+        class Tokenizer:
+            eos_token_id = 0
+
+            def __init__(self):
+                self.encoded = []
+
+            def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, enable_thinking):
+                return [2, 3] if tokenize else "<" + messages[1]["content"] + ">"
+
+            def encode(self, text, *, add_special_tokens=True):
+                self.encoded.append(text)
+                return [4 if text.startswith("<") else 5]
+
+            def decode(self, tokens, *, skip_special_tokens):
+                return "".join(pieces.get(token, "") for token in tokens)
+
+        class Model:
+            width = 1
+
+            def __init__(self, script=()):
+                self.tokenizer, self.script = Tokenizer(), list(script)
+
+            def embed(self, token_ids):
+                return mx.array(token_ids, dtype=mx.float32)[None, :, None]
+
+            def hidden(self, embeds):
+                return mx.cumsum(embeds, axis=1)
+
+            def logits(self, hidden):
+                return mx.eye(8)[self.script.pop(0)].reshape(1, 1, 8)
+
+        class Link:
+            proj1 = SimpleNamespace(weight=mx.array(1.0))
+
+            def __call__(self, x):
+                return x
+
+        cases = (
+            ("math", [1, 0], [4, 5, 0], "so the answer is 42\nFinal Answer: \\boxed{"),
+            ("math", [2, 0], [], None),
+            ("choice", [2, 0], [6, 5, 0], "\\boxed{42}\nFinal Choice: \\boxed{"),
+            ("choice", [3, 0], [], None),
+        )
+        limits = Limits(rounds=1, latent_steps=2, max_tokens=6)
+        arm = SimpleNamespace(backend="mlx", cache="uncached", compile_selection=False, chunk_size=None,
+                              solver_only=False)
+        frozen = SimpleNamespace(arms={"candidate": arm}, limits=limits, style="distillation")
+        for task, decoded, retried, prompt in cases:
+            with self.subTest(task=task, decoded=decoded), mx.stream(mx.cpu):
+                learner = Model([*decoded, *retried])
+                result = execute_sample({"expert": Model(), "learner": learner}, {"expert": Link()},
+                                        {"outer_el": Link()}, "Question", Budget(limits),
+                                        style="distillation", task=task)
+                self.assertEqual(result["token_ids"], decoded)
+                self.assertEqual(result["retry_token_ids"], retried)
+                self.assertIs(result["answer_retry"], prompt is not None)
+                if prompt is None:
+                    self.assertEqual(result["text"], pieces[decoded[0]])
+                    self.assertNotIn("learner_answer_retry", [s["role"] for s in result["stages"]])
+                else:
+                    self.assertEqual(learner.tokenizer.encoded[-1], prompt)
+                    self.assertEqual(result["text"], prompt + "".join(pieces[t] for t in retried if t))
+                    final = result["stages"][-1]
+                    self.assertEqual((final["role"], final["output_tokens"]), ("learner_answer_retry", len(retried)))
+                _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
+
     def test_native_tool_tag_stops_before_append_and_reencodes_frozen_assistant_prefix(self):
         import mlx.core as mx
 

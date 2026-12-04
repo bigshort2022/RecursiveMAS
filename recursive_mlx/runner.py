@@ -10,9 +10,9 @@ from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from .bundle import sha256, validate_bundle
-from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS
-from recursive_mas.catalog import style_topology
-from recursive_mas.contracts import Budget, GenerationRun, ResolvedProfile, chat_date, identity
+from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS, needs_answer_retry
+from recursive_mas.catalog import FINAL_ROLE, style_topology
+from recursive_mas.contracts import AFFINE_KV, Budget, GenerationRun, ResolvedProfile, chat_date, identity
 from .results import Receipts, RunLock, atomic_json
 
 
@@ -91,10 +91,31 @@ def execute_sample(roles, inner, outer, question, budget, *, style="sequential_l
     else:
         executor = {"mixture": run_mixture, "distillation": run_distillation}[style]
         decoded = executor(question, budget, numerics=numerical, mas_task=task)
+    text, retry_tokens = decoded.text, []
+    retry = needs_answer_retry(text, task)
+    if retry:
+        from .engine import _answer_retry, _compiled_select_token, _eos_token_id, _select_token
+
+        final = FINAL_ROLE[style]
+        backend = roles[final]
+        kv_bits = AFFINE_KV.get(cache)
+        t, consumption = time.monotonic(), {}
+        text, retry_tokens = _answer_retry(
+            backend, text, _eos_token_id(backend.tokenizer), budget, task=task,
+            cached=kv_bits is not None or cache in ("decode", "ordinary"), chunk_size=chunk_size,
+            observe=consumption.update, select_token=_compiled_select_token if compile_selection else _select_token,
+            kv_bits=kv_bits,
+        )
+        budget.check()
+        event = {"type": "stage_completed", "role": f"{final}_answer_retry", "round": budget.limits.rounds,
+                 "phase": "decode", "output_tokens": len(retry_tokens),
+                 "elapsed_s": time.monotonic() - t, **consumption}
+        stages.append(event)
+        emit(event)
     return {"backend": "mlx", "style": style, "cache_policy": cache, "prefill_chunk_size": chunk_size,
             "compiled_selection": compile_selection, "solver_only": False, "rounds": budget.limits.rounds,
-            "token_ids": list(decoded.token_ids), "text": decoded.text, "answer_retry": False,
-            "retry_token_ids": [], "stages": stages, "elapsed_s": time.monotonic() - started}
+            "token_ids": list(decoded.token_ids), "text": text, "answer_retry": retry,
+            "retry_token_ids": retry_tokens, "stages": stages, "elapsed_s": time.monotonic() - started}
 
 
 def run(args, limits, *, budget=None, on_event=None):

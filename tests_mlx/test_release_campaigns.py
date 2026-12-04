@@ -111,4 +111,9 @@ class ReleaseCampaignTests(unittest.TestCase):
             self.assertEqual(result['qualification'], 'synthetic_only')
             report = json.loads(score.read_text())
             self.assertEqual(report['comparison']['attribution'], 'same_host_backend_and_device')
+            baseline = report['pytorch_baseline']
+            self.assertEqual((baseline['device'], baseline['num_threads'], baseline['num_interop_threads']),
+                             ('cpu', 1, 1))
+            self.assertIn('intra-op threads=1', baseline['label'])
+            self.assertIn('not tuned PyTorch performance', baseline['label'])
             self.assertEqual(report['parity_failures'], [])

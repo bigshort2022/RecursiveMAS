@@ -10,7 +10,7 @@ Freeze one comparison and held-out input before running. Schema 2 takes `input`,
 | `lora` | Base -> unfused LoRA with newly trained links. Report adaptation plus link training, not isolated adapter gain. |
 | `fused` | Verified unfused adapter -> separately sealed fused/requantized role with retrained links. |
 | `single_solver` | Recursive -> same solver without latent roles. Changed work, not a backend speedup. |
-| `pytorch` | Same local float sequential-light bundle, uncached, eager greedy and same limits. Set `baseline.backend` to `torch-cpu` or `torch-mps`; candidate defaults to `mlx`. CPU vs Metal is a same-host backend/device comparison, not a language speedup. |
+| `pytorch` | Same local float sequential-light bundle, uncached, eager greedy and same limits. Set `baseline.backend` to `torch-cpu` or `torch-mps`; candidate defaults to `mlx`. CPU vs Metal is a same-host backend/device comparison, not a language speedup. The Torch arm is pinned to intra-op=1 and inter-op=1 threads, so `torch-cpu` is a constrained single-thread diagnostic/reference baseline, not representative tuned PyTorch CPU performance; `qualify` records this as `pytorch_baseline` from the run's runtime identity. Its ratios describe only those exact configurations, and a C++ decision still needs an identical-work comparison against optimized Python MLX. |
 
 ```sh
 recursive-mas-mlx benchmark --protocol /approved/protocol.json --output /private/campaign/warm \
