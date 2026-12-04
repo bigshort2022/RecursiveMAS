@@ -288,6 +288,45 @@ class ReferenceScheduleTests(unittest.TestCase):
 
         self.run_training(body)
 
+    def test_real_link_updates_leave_every_loaded_decoder_parameter_bit_identical(self):
+        from unittest import mock
+
+        import numpy as np
+        from mlx.utils import tree_flatten
+
+        from recursive_mlx import runner
+        from recursive_mlx.training.train_links import train_links
+
+        def snapshot(modules):
+            return {name: {key: np.array(value) for key, value in tree_flatten(module.parameters())}
+                    for name, module in modules.items()}
+
+        def body(root):
+            loaded = {}
+            real = runner.load_roles
+
+            def spy(*args, **kwargs):
+                roles, inner, outer = real(*args, **kwargs)
+                loaded.update(roles=roles, inner=inner, decoders=snapshot({r: b.model for r, b in roles.items()}),
+                              links=snapshot(inner))
+                return roles, inner, outer
+
+            cfg_path = root / "config.json"
+            _rows(root / "train.jsonl", [{"input_ids": [4 + i, 2, 3], "loss_mask": [0, 0, 1]} for i in range(4)])
+            _json(cfg_path, {"bundle": "bundle/bundle.json", "dataset": "train.jsonl", "role": "planner",
+                             "updates": 2, "schedule": "constant", "warmup_steps": 0, "batch_size": 2,
+                             "accumulation_steps": 1, "max_length": 64, "learning_rate": 0.05})
+            with mock.patch.object(runner, "load_roles", spy):
+                train_links("inner_train", cfg_path, root / "trained", budget=_budget(), emit=lambda _: None)
+            after = snapshot({r: b.model for r, b in loaded["roles"].items()})
+            for role, params in loaded["decoders"].items():
+                for key, value in params.items():
+                    np.testing.assert_array_equal(after[role][key], value, err_msg=f"{role}.{key}")
+            trained = snapshot(loaded["inner"])["planner"]
+            self.assertTrue(any(not np.array_equal(trained[k], v) for k, v in loaded["links"]["planner"].items()))
+
+        self.run_training(body)
+
     def test_outer_checkpoint_continuation_matches_uninterrupted_training(self):
         import mlx.core as mx
 

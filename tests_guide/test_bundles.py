@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from recursive_mas.contracts import identity
 from recursive_mlx.bundle import validate_bundle
 
 from mas_guide import bundles, cli
@@ -92,7 +93,7 @@ def make_sources(root):
             {"model_type": MODEL_TYPES[role], "hidden_size": HIDDEN[role]}), rev)
         for name in sl.REFERENCE_MODEL_FILES:
             if name != "config.json":
-                put(d, name, f"{role} {name}", rev)
+                put(d, name, "{}" if name.endswith(".json") else f"{role} {name}", rev)
         put(d, sl.INNER_LINK_FILE, f"{role} inner torch weights", rev)
         put(d, sl.INNERLINK_CONFIG, json.dumps(innerlink_config(role)), rev)
     d = root / "outer"
@@ -198,8 +199,13 @@ class ReferenceSuccessTest(BundleCase):
             self.assertEqual(row["model"], role)
             self.assertEqual(row["inner"], f"links/{role}-inner/weights.safetensors")
             self.assertEqual(row["revision"], sl.ROLE_SPECS[role].reference.revision)
-            self.assertEqual(row["effective_model"],
-                             self.manifest["link_lineage"][f"inner_{role}"]["target"])
+            # Effective model contract: identity of the pinned revision and the role directory's file hashes.
+            staged = {p.relative_to(self.out / role).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in (self.out / role).rglob("*") if p.is_file()}
+            expected = identity({"revision": sl.ROLE_SPECS[role].reference.revision, "files": staged})
+            self.assertEqual(row["effective_model"], expected)
+            lineage = self.manifest["link_lineage"][f"inner_{role}"]
+            self.assertEqual((lineage["source"], lineage["target"]), (expected, expected))
         self.assertEqual(self.manifest["outer"], {
             edge: f"links/{edge}/weights.safetensors" for edge in ("outer_12", "outer_23", "outer_31")
         })

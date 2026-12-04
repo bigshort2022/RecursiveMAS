@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 
 import mlx.core as mx
@@ -38,3 +39,49 @@ class HybridTests(unittest.TestCase):
                 grads = mx.grad(lambda x: mx.sum(model.logits(model.hidden(x))[:, -1, :3]))(value)
                 self.assertTrue(mx.all(mx.isfinite(grads)).item())
                 self.assertGreater(mx.sum(mx.abs(grads[:, :1])).item(), 0)
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("transformers"),
+                     "same-weight Gemma oracle requires the pinned Torch reference environment")
+class GemmaReferenceScalingTests(unittest.TestCase):
+    """Oracle: Transformers Gemma3 scales token embeddings only; inputs_embeds (latents) pass unscaled."""
+
+    def test_text_and_latent_inputs_match_same_weight_transformers(self):
+        import numpy as np
+        import torch
+        from mlx.utils import tree_flatten
+        from transformers import Gemma3ForCausalLM, Gemma3TextConfig
+
+        mx.random.seed(21)
+        native = tiny_backend("gemma3_text", 16)
+        config = Gemma3TextConfig(
+            vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2, num_attention_heads=2,
+            num_key_value_heads=1, head_dim=8, rms_norm_eps=1e-6, sliding_window=8, query_pre_attn_scalar=8,
+            layer_types=["sliding_attention", "full_attention"], max_position_embeddings=128,
+            rope_parameters={"sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+                             "full_attention": {"rope_type": "default", "rope_theta": 10000.0}},
+            tie_word_embeddings=True, attn_implementation="eager",
+        )
+        reference = Gemma3ForCausalLM(config).eval()
+        decoder = {name: value for name, value in tree_flatten(native.model.parameters()) if name.startswith("model.")}
+        targets = dict(reference.named_parameters())
+        self.assertEqual(set(decoder), set(targets))
+        with torch.no_grad():
+            for name, value in decoder.items():
+                targets[name].copy_(torch.from_numpy(np.array(value)))
+
+        tokens = [1, 2, 3, 4]
+        latents = np.random.default_rng(5).normal(0, 1.5, (1, 2, 16)).astype(np.float32)
+        with torch.no_grad():
+            text = reference.get_input_embeddings()(torch.tensor([tokens]))
+            expected = reference.model(inputs_embeds=torch.cat((text, torch.from_numpy(latents)), dim=1)
+                                       ).last_hidden_state.numpy()
+        np.testing.assert_allclose(np.array(native.embed(tokens)), text.numpy(), rtol=1e-6, atol=1e-6)
+        embeds = mx.concatenate((native.embed(tokens), mx.array(latents)), axis=1)
+        np.testing.assert_allclose(np.array(native.hidden(embeds)), expected, rtol=1e-4, atol=1e-4)
+
+        cache = native.new_cache()
+        budget = Budget(Limits(max_context=64))
+        native.prefill_embeddings(embeds[:, :5], cache=cache, chunk_size=2, budget=budget)
+        last = native.append_embeddings(embeds[:, 5:], cache=cache, expected_offset=5, budget=budget)
+        np.testing.assert_allclose(np.array(last), expected[:, -1:], rtol=1e-4, atol=1e-4)

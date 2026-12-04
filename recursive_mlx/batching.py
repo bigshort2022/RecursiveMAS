@@ -88,7 +88,7 @@ class BatchStage:
         return lengths
 
     def _embed(self, ids):
-        return self._backend.model.model.embed_tokens(mx.array(ids, dtype=mx.int32))
+        return self._backend.embed_rows(ids)
 
     def prefill(self, prompts):
         return self._prefill(prompts, 0)
@@ -135,7 +135,7 @@ class BatchStage:
         return last
 
     def _consume(self, embeds, caches):
-        last = self._backend.model.model(None, cache=caches, input_embeddings=embeds)[:, -1:, :]
+        last = self._backend.supplied_hidden(embeds, caches)[:, -1:, :]
         self._peak_cache_bytes = max(self._peak_cache_bytes, sum(c.nbytes for c in caches))
         return last
 

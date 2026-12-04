@@ -21,6 +21,28 @@ class StageCache:
         return sum(layer.nbytes for layer in self.layers)
 
 
+_GEMMA = ("gemma3", "gemma3_text")
+
+
+def _gemma_supplied_hidden(model, embeds, cache):
+    """Pinned Gemma3Model.__call__ without its input rescale.
+
+    The reference scales only token embeddings (Gemma3TextScaledWordEmbedding) and feeds
+    ``inputs_embeds`` unscaled, so supplied latents must not be multiplied by sqrt(hidden_size).
+    """
+    from mlx_lm.models.base import create_attention_mask
+
+    if cache is None:
+        cache = [None] * len(model.layers)
+    pattern = model.sliding_window_pattern
+    global_mask = create_attention_mask(embeds, cache[pattern - 1])
+    sliding = create_attention_mask(embeds, cache[0], window_size=model.window_size) if pattern > 1 else None
+    hidden = embeds
+    for index, (layer, state) in enumerate(zip(model.layers, cache, strict=True)):
+        hidden = layer(hidden, global_mask if index % pattern == pattern - 1 else sliding, state)
+    return model.norm(hidden)
+
+
 class Backend:
     def __init__(self, model, tokenizer=None):
         if model.model_type not in BUILTIN_FAMILIES:
@@ -34,7 +56,14 @@ class Backend:
         self.width = self.args.hidden_size
 
     def embed(self, token_ids):
-        return self.text_model.model.embed_tokens(mx.array([token_ids], dtype=mx.int32))
+        return self.embed_rows([token_ids])
+
+    def embed_rows(self, rows):
+        embeds = self.text_model.model.embed_tokens(mx.array(rows, dtype=mx.int32))
+        if self.family in _GEMMA:
+            # Reference rule: float32 sqrt(hidden_size) cast to the embedding weight dtype.
+            embeds = embeds * mx.array(self.width**0.5, dtype=mx.float32).astype(self.embedding_dtype)
+        return embeds
 
     @property
     def embedding_dtype(self):
@@ -47,12 +76,14 @@ class Backend:
             raise ValueError("only batch one with matching hidden width is supported")
         if embeds.shape[1] == 0:
             raise ValueError("empty decoder input")
+        return self.supplied_hidden(embeds, cache)
+
+    def supplied_hidden(self, embeds, cache):
+        """Decode already-embedded rows (any batch) exactly as the reference consumes inputs_embeds."""
         if self.family == "mistral":
             return self.model.supplied_hidden(embeds, cache)
-        if self.family in ("gemma3", "gemma3_text"):
-            # The pinned Gemma block scales its Python array object in place.
-            # Give it a fresh view, not the caller's embedding/gradient handle.
-            embeds = embeds.reshape(embeds.shape)
+        if self.family in _GEMMA:
+            return _gemma_supplied_hidden(self.text_model.model, embeds, cache)
         dummy = mx.zeros(embeds.shape[:2], dtype=mx.int32)
         return self.text_model.model(dummy, cache=cache, input_embeddings=embeds)
 

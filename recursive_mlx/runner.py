@@ -294,7 +294,8 @@ def run(args, limits, *, budget=None, on_event=None):
                     results = run_batch(
                         roles, inner, outer, [row["question"] for row in batch], budget,
                         chat_date=args.chat_date, chunk_size=chunk_size, task=task, choice_prompt=choice_prompt,
-                        emit=lambda lane, event: emit_sample(batch[lane], event),
+                        emit=lambda lane, event: (emit_sample(batch[lane], event) if batch[lane]["id"] in waiting
+                                                  else check_memory()),
                     )
                     for row, result in zip(batch, results, strict=True):
                         if row["id"] in waiting:

@@ -80,8 +80,19 @@ class WorkerProfiles(unittest.TestCase):
             # Interrupted after lane 0 of the first batch [a, b] was committed.
             (resumed / f"sample-{identity('b')}.json").unlink()
             (resumed / 'summary.json').unlink()
-            report = self.infer(manifest, source, resumed, *options)
+            child = subprocess.run([sys.executable, '-B', '-m', 'recursive_mlx', 'run', '--bundle', manifest,
+                                    '--input', source, '--output', resumed, '--allow-unqualified',
+                                    '--memory-budget-bytes', str(CAP), '--max-context', '256', '--max-samples', '4',
+                                    '--rounds', '2', '--max-tokens', '3', '--latent-steps', '2',
+                                    '--cache', 'ordinary', '--batch-size', '2'],
+                                   text=True, capture_output=True, timeout=120)
+            self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
+            report = json.loads(child.stdout)
             self.assertEqual((report['completed'], report['resumed']), (3, 2))
+            events = [json.loads(line) for line in child.stderr.splitlines() if line.startswith('{')]
+            # Lane a is recomputed only to keep the batch shape; its work was already receipted.
+            self.assertNotIn('a', {event.get('sample_id') for event in events})
+            self.assertIn('b', {event.get('sample_id') for event in events})
 
             def logical(row):
                 return {**row, 'elapsed_s': None,
