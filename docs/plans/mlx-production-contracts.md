@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: []
 specs:
   - docs/specs/mlx-production.md
@@ -49,8 +49,8 @@ Largest risk is changing tokenization or defaults while removing duplication. Re
 
 ## Notes
 
-Planning record only. Runtime observations belong here at implementation closeout.
+Shared prompt builders, artifact admission, schema 2, separate identities, structured reference execution and package installation are implemented as candidate surfaces. Historical schema 1 bundles require explicit migration before new execution. Qualification remains independent of artifact validation.
 
 ## Follow-ups
 
-All requested optimization/training/qualification work is assigned to the companion plans; no implementation is claimed by this node.
+Optimization, training and full-size qualification remain in the companion plans.

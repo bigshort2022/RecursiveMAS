@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-contracts]
 specs:
   - docs/specs/mlx-production.md
@@ -53,7 +53,7 @@ Metal kernels and OS scheduling do not provide real-time termination guarantees.
 
 ## Notes
 
-Planning record only; current per-output RunLock is useful but is not host admission.
+The owned controller covers CLI/API operations, inherited host lease, bounded private IPC, cancellation and reaping. Existing receipts remain the recovery authority. Full-profile memory and process/storage fault qualification remains open.
 
 ## Follow-ups
 

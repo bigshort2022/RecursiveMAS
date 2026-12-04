@@ -185,7 +185,7 @@ class ReferenceSuccessTest(BundleCase):
         data, root, bundle_id = validate_bundle(self.out / "bundle.json")
         self.assertEqual(self.result["bundle_id"], bundle_id)
         self.assertEqual(self.result["bundle"], str(self.out / "bundle.json"))
-        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["schema"], 2)
         self.assertEqual(data["style"], "sequential_light")
         self.assertEqual(data["source"], "reference")
         self.assertEqual(data["variant"], "sequential_light")
@@ -194,11 +194,12 @@ class ReferenceSuccessTest(BundleCase):
 
     def test_roles_and_outer_point_at_converted_links(self):
         for role in sl.ROLES:
-            self.assertEqual(self.manifest["roles"][role], {
-                "model": role,
-                "inner": f"links/{role}-inner/weights.safetensors",
-                "revision": sl.ROLE_SPECS[role].reference.revision,
-            })
+            row = self.manifest["roles"][role]
+            self.assertEqual(row["model"], role)
+            self.assertEqual(row["inner"], f"links/{role}-inner/weights.safetensors")
+            self.assertEqual(row["revision"], sl.ROLE_SPECS[role].reference.revision)
+            self.assertEqual(row["effective_model"],
+                             self.manifest["link_lineage"][f"inner_{role}"]["target"])
         self.assertEqual(self.manifest["outer"], {
             edge: f"links/{edge}/weights.safetensors" for edge in ("outer_12", "outer_23", "outer_31")
         })

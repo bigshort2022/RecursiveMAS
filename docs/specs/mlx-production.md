@@ -1,6 +1,6 @@
 # RecursiveMAS MLX production design
 
-Status: proposed for review; planning only. No production qualification, implementation approval, model acquisition, weight redistribution, deployment, or performance result is implied.
+Status: accepted design, implementation in progress. The [operator guide](../MLX_PRODUCTION.md) identifies runnable experimental paths. Production qualification, model acquisition, weight redistribution, deployment and latency claims require independent evidence or authorization.
 
 This proposal extends `mlx-port.md`; it does not amend the in-progress preview plan or invalidate its historical evidence. For the features below, the narrower preview restrictions remain enforced until each replacement capability passes its gate. The companion plan set is indexed in `../plans/2026-11-01-mlx-production-readiness.md`.
 

@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from inference.inference_utils import answer_grading
-from recursive_mlx.results import Receipts, atomic_json, identity
+from recursive_mas.contracts import identity
+from recursive_mlx.results import Receipts, atomic_json
 
 from mas_guide import cli, evaluate, hosts, steps, verify
 from mas_guide import state as st

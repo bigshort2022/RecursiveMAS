@@ -8,9 +8,9 @@
 
 **Tech stack:** Python; current research reference PyTorch/Transformers in its own environment; initially pinned MLX 0.32.2 / MLX-LM 0.31.3; safetensors; JSON/JSONL; stdlib unittest; optional separately locked `mlx-lm[train]` dependencies. No service, queue or CUDA quantization dependency is required.
 
-**State:** proposed plan set, not an implementation or release claim. Review design and policy targets before execution. Existing `mlx-inference-preview.md` is in progress and unchanged. The accepted preview remains the working baseline until each cutover gate passes.
+**State:** implementation in progress. Synthetic fixtures and experimental CLI paths are not production qualification. The independent PyTorch numerical reference remains.
 
-**Approved amendment boundary:** documentation only, retained on published guide baseline `407eb78ea24d96c1ef53da4cba3752f8b108d6bb` with its RoPE loader correction. Neither this approval nor source inspection proves a latency gain or authorizes runtime work. Future comparisons pin identical shared implementations and effective model/RoPE configuration; historical investigation evidence below stays historical.
+**Approved baseline:** published guide `407eb78ea24d96c1ef53da4cba3752f8b108d6bb`, including the RoPE loader correction. Runtime implementation is authorized; real campaigns still require approved local artifacts, datasets and host limits. Historical investigation evidence below remains historical.
 
 ## Design and evidence
 
@@ -78,14 +78,12 @@ backend.append_embeddings(embeds, *, cache, expected_offset, budget)
 
 ## Validation strategy
 
-Each node lists concrete behavior tests, real smoke scenarios and exact proposed command surfaces. New files/commands below are implementation targets, not runnable today. Keep uncertain-boundary regression tests; use throwaway corpus comparison for extraction rather than permanent source-text or wording assertions. Existing unittest conventions remain.
-
-Baseline commands available today:
+The [operator guide](../MLX_PRODUCTION.md) records runnable surfaces, the schema cutover, and current limits. Proposed acceptance criteria in the companion nodes remain binding.
 
 ```sh
-.venv/bin/python -m recursive_mlx smoke
-.venv/bin/python -m recursive_mlx --help
-.venv/bin/python -m mlx_lm lora --help
+recursive-mas-mlx doctor
+recursive-mas-mlx smoke --cache ordinary --rounds 3
+recursive-mas-mlx capabilities
 ```
 
 Separate environments are required for Torch parity/conversion, native inference and native training. Do not merge incompatible Transformers/tokenizer pins. Run checks once after a coherent slice, not repeatedly while shared edits are in flight. Every implementation node must exercise the actual changed CLI/API path and attach observations; tests alone do not establish production behavior.
@@ -94,4 +92,4 @@ Separate environments are required for Torch parity/conversion, native inference
 
 Design acceptance; local approved model/tokenizer/link revisions and redistribution policy; disjoint training/held-out datasets; permitted target Macs; explicit host reserve/memory/deadline budgets; and frozen numerical/statistical protocols. Missing assets do not block contract and tiny-fixture implementation, but they do block profile graduation. Never substitute random fixtures or a smaller model for the advertised release gate.
 
-The original planning pass performed no implementation, commits, dependency installation, model downloads, uploads or deployment. This documentation-only amendment is retained as a local proposal commit; all implementation/check commands above remain proposed, not results of the amendment.
+No full-size production qualification or C++ comparison is established. The conditional C++ gate stays closed until exposed residual dispatch on the optimized, matched Python path is measured.

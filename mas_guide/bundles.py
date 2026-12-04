@@ -19,7 +19,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from recursive_mlx.bundle import EDGES, validate_bundle
+from recursive_mas.catalog import SEQUENTIAL_EDGES as EDGES
+from recursive_mlx.bundle import manifest_v2, validate_bundle
 from recursive_mlx.results import atomic_json
 
 from . import hfmeta
@@ -424,6 +425,7 @@ def _publish(out, run, repo, fill):
     staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
     try:
         manifest, total = fill(staging)
+        manifest = manifest_v2(manifest, staging)
         atomic_json(staging / sl.BUNDLE_MANIFEST, manifest)  # written last
         bundle_id = _inspect(run, repo, staging / sl.BUNDLE_MANIFEST)
         if out.exists() or out.is_symlink():
@@ -481,7 +483,7 @@ def _manifest(staging, known, source, revisions, extra):
                 weights += size
     peak = -(-weights * PEAK_FACTOR_TENTHS // 10) + PEAK_HEADROOM
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "style": "sequential_light",
         "source": source,
         "variant": VARIANT,

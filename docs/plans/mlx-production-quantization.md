@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-contracts, mlx-production-worker]
 specs:
   - docs/specs/mlx-production.md
@@ -54,7 +54,7 @@ Quantized embedding storage invalidates naive width/memory estimates. Quantizati
 
 ## Notes
 
-The parent planning probe verified one synthetic quantized-base LoRA update, not this conversion/admission/publication pipeline.
+`quantize-base` publishes checked affine4/8 candidates with actual module coverage and tokenizer identity. Schema 2 seals the full conversion inventory and logical widths. Local fixture evidence does not establish production quality or capacity.
 
 ## Follow-ups
 

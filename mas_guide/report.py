@@ -97,6 +97,8 @@ def _comparable(base_sets, trained_sets):
 
 
 def _grader(row):
+    if "evaluator_sha256" in row:
+        return row["evaluator_sha256"]
     return row["mlx_runtime"]["source"][GRADER_SOURCE]
 
 
@@ -142,6 +144,7 @@ def _valid_row(row):
         type(n) is int and n > 0 and type(correct) is int and 0 <= correct <= n
         and all(isinstance(row.get(k), str)
                 for k in ("accuracy", "bundle_id", "settings_hash", "set_hash"))
-        and isinstance(source, dict) and isinstance(source.get(GRADER_SOURCE), str)
+        and isinstance(source, dict) and isinstance(
+            row.get("evaluator_sha256", source.get(GRADER_SOURCE)), str)
         and isinstance(runtime.get("dependencies"), dict)
     )

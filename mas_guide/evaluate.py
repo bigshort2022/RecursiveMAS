@@ -27,7 +27,8 @@ import sys
 from pathlib import Path
 
 from inference.inference_utils import answer_grading
-from recursive_mlx.results import atomic_json, identity
+from recursive_mas.contracts import EvaluationReference, identity
+from recursive_mlx.results import atomic_json
 
 from . import hfmeta
 from .devtools import parity
@@ -175,6 +176,8 @@ def _verified_scores(step_id, root):
             for key in ("n", "correct", "accuracy", "set_hash", "bundle_id", "settings_hash",
                         "mlx_run_identity", "mlx_runtime")
         }
+        if "evaluator_sha256" in expected:
+            sets[name]["evaluator_sha256"] = expected["evaluator_sha256"]
     if len(set(bundles.values())) > 1:
         shown = ", ".join(f"{name} {bundle_id}" for name, bundle_id in bundles.items())
         raise StateError("bundle_mismatch", (
@@ -302,13 +305,14 @@ def grade(grader, answer, text):
 
 
 def score(step_id, set_name, rows, set_hash, run_hash, run_id, results):
-    """score.json for one set's full run, graded by the grader the run recorded."""
+    """Score immutable generation results; old receipts retain historical checks."""
     runtime = run_id["runtime"]
-    recorded, current = runtime["source"][GRADER_SOURCE], grader_sha256()
-    if recorded != current:
+    current = grader_sha256()
+    independent = run_id.get("schema") == 2
+    if not independent and runtime["source"][GRADER_SOURCE] != current:
         raise StateError("runtime_mismatch", (
-            f"the {set_name} run recorded {GRADER_SOURCE} {recorded}, but this checkout's is "
-            f"{current}; score with the run's code, or re-run `evaluate {step_id}`"
+            f"historical {set_name} run's {GRADER_SOURCE} differs from this checkout's "
+            f"{current}; use the original scorer or regenerate explicitly"
         ))
     grader = sl.EVAL_SETS[set_name]["grader"]
     per_problem = []
@@ -329,6 +333,10 @@ def score(step_id, set_name, rows, set_hash, run_hash, run_id, results):
         "mlx_run_identity": run_hash,
         # MLX and mlx-lm versions, source hashes (incl. the grader), TF32 setting.
         "mlx_runtime": runtime,
+        **({
+            "evaluator_sha256": current,
+            "evaluation_id": EvaluationReference(identity(results), set_hash, current).id,
+        } if independent else {}),
         "per_problem": per_problem,
     }
 
@@ -548,7 +556,8 @@ def _check_run_identity(run_id, samples, output):
         ))
     source = runtime.get("source")
     if (
-        not isinstance(source, dict) or not isinstance(source.get(GRADER_SOURCE), str)
+        not isinstance(source, dict)
+        or (run_id.get("schema") != 2 and not isinstance(source.get(GRADER_SOURCE), str))
         or not isinstance(runtime.get("dependencies"), dict)
     ):
         raise StateError("settings_mismatch", (

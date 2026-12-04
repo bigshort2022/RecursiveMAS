@@ -1,0 +1,144 @@
+"""Offline process-ownership tests; dry run never imports the numerical runtime."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+from recursive_mas.contracts import Limits, RunRequest
+from test_semantics import manifest_with_config
+
+
+class OwnedWorkerTests(unittest.TestCase):
+    def request(self, root):
+        artifacts = root / "artifacts"
+        artifacts.mkdir()
+        manifest = manifest_with_config(artifacts)
+        from recursive_mlx.bundle import manifest_v2
+
+        manifest.write_text(json.dumps(manifest_v2(json.loads(manifest.read_text()), artifacts)))
+        source = root / "input.json"
+        source.write_text('[{"id":"a","question":"sample"}]', encoding="utf-8")
+        return RunRequest(
+            "infer", bundle=str(manifest), input=str(source), output=str(root / "out"),
+            memory_budget_bytes=1024, dry_run=True,
+        )
+
+    def test_nonmain_thread_dry_run_uses_child_without_parent_mutation(self):
+        from recursive_mlx.controller import run
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as pool:
+            root = Path(tmp)
+            request = self.request(root)
+            env = dict(os.environ)
+            result = pool.submit(run, request).result(timeout=8)
+            self.assertEqual(result.status, "ok", result.error)
+            self.assertEqual(result.result["status"], "planned")
+            self.assertEqual(result.worker_exit, 0)
+            self.assertFalse((root / "out").exists())
+            self.assertEqual(dict(os.environ), env)
+
+    def test_deadline_and_preexisting_cancellation_never_report_success(self):
+        from recursive_mlx.controller import run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            request = self.request(Path(tmp))
+            killed = run(replace(request, limits=Limits(timeout_s=0.000001)))
+            self.assertEqual(killed.status, "deadline")
+            stop = threading.Event()
+            stop.set()
+            cancelled = run(request, cancellation=stop)
+            self.assertEqual(cancelled.status, "cancelled")
+            self.assertIsNone(cancelled.worker_exit)
+
+    def test_actual_cli_reports_worker_result_and_capacity_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            request = self.request(Path(tmp))
+            cmd = [
+                sys.executable, "-m", "recursive_mlx", "run", "--bundle", request.bundle,
+                "--input", request.input, "--output", request.output,
+                "--memory-budget-bytes", str(request.memory_budget_bytes), "--dry-run",
+            ]
+            child = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            self.assertEqual(child.returncode, 0, child.stderr)
+            value = json.loads(child.stdout)
+            self.assertEqual(value["status"], "planned")
+            self.assertEqual(value["worker_exit"], 0)
+            child = subprocess.run(
+                cmd[:-1] + ["--allow-unqualified", "--host-reserve-bytes", str(2**62)],
+                capture_output=True, text=True, timeout=8,
+            )
+            self.assertEqual(child.returncode, 1, child.stderr)
+            self.assertEqual(json.loads(child.stdout)["error"]["code"], "capacity")
+            self.assertFalse(Path(request.output).exists())
+
+    def test_cached_smoke_stream_agrees_with_authoritative_result(self):
+        cmd = [
+            sys.executable, "-B", "-m", "recursive_mlx", "smoke", "--cache", "ordinary",
+            "--prefill-chunk-size", "1", "--stream-tokens", "--compile-selection", "--rounds", "3",
+        ]
+        child = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
+        result = json.loads(child.stdout)
+        tokens = [event for row in child.stderr.splitlines() if row.startswith("{")
+                  and (event := json.loads(row))["type"] == "token"]
+        self.assertEqual([event["token_id"] for event in tokens], result["token_ids"])
+        self.assertEqual([event["index"] for event in tokens], list(range(len(result["token_ids"]))))
+        child = subprocess.run([*cmd, "--cache", "uncached"], capture_output=True, text=True, timeout=5)
+        self.assertEqual(child.returncode, 1, child.stdout)
+        self.assertIn("requires cached", json.loads(child.stdout)["error"]["message"])
+
+    def test_cancelled_unresponsive_worker_is_reaped_despite_blocked_observer(self):
+        import signal
+
+        from recursive_mlx.admission import accelerator_lease
+        from recursive_mlx.controller import run
+
+        stop = threading.Event()
+        release = threading.Event()
+        child = []
+
+        def on_event(event):
+            if event["type"] == "worker_started":
+                child.append(event["pid"])
+                os.kill(event["pid"], signal.SIGSTOP)
+                stop.set()
+                release.wait(8)
+
+        try:
+            result = run(
+                RunRequest("smoke", Limits(timeout_s=8), memory_budget_bytes=256 * 1024**2,
+                           cancel_grace_s=0.1),
+                cancellation=stop, on_event=on_event,
+            )
+            self.assertEqual(result.status, "cancelled", result.error)
+            self.assertEqual(result.worker_exit, -signal.SIGKILL)
+            self.assertEqual(len(child), 1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child[0], 0)
+            with accelerator_lease():
+                pass
+        finally:
+            release.set()
+
+    def test_inherited_lease_survives_controller_fd_close(self):
+        from recursive_mlx.admission import CapacityError, accelerator_lease
+
+        with accelerator_lease() as lease:
+            sleeper = subprocess.Popen(
+                [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+                stdin=subprocess.PIPE, pass_fds=(lease,),
+            )
+        try:
+            with self.assertRaises(CapacityError), accelerator_lease():
+                self.fail("replacement unexpectedly acquired the live child's lease")
+        finally:
+            sleeper.communicate(timeout=5)
+        with accelerator_lease():
+            pass

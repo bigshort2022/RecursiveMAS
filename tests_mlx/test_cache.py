@@ -1,0 +1,81 @@
+import unittest
+
+import mlx.core as mx
+
+from recursive_mas.contracts import Budget, Cancelled, Limits
+from recursive_mlx.backend import tiny_backend
+from recursive_mlx.engine import _greedy, latent_rollout, smoke
+from recursive_mlx.links import InnerLink
+
+
+class CacheTests(unittest.TestCase):
+    def close(self, actual, expected):
+        self.assertTrue(mx.allclose(actual, expected, atol=1e-5, rtol=1e-4).item())
+
+    def test_prefill_chunks_and_growth_preserve_last_hidden(self):
+        for family in ("qwen3", "qwen2", "llama"):
+            backend = tiny_backend(family)
+            prompt = backend.embed([1, 2, 3, 4, 5])
+            expected = backend.hidden(prompt)[:, -1:, :]
+            for chunk in (1, 2, 4, 5, 6):
+                with self.subTest(family=family, chunk=chunk):
+                    cache = backend.new_cache()
+                    budget = Budget(Limits())
+                    got = backend.prefill_embeddings(prompt, cache=cache, chunk_size=chunk, budget=budget)
+                    self.close(got, expected)
+                    self.assertEqual(cache.offset, 5)
+        backend = tiny_backend()
+        prompt = backend.embed([i % 32 for i in range(257)])
+        cache = backend.new_cache()
+        budget = Budget(Limits(max_context=300))
+        backend.prefill_embeddings(prompt[:, :255], cache=cache, chunk_size=53, budget=budget)
+        for offset in (255, 256):
+            next_embed = prompt[:, offset:offset + 1]
+            got = backend.append_embeddings(next_embed, cache=cache, expected_offset=offset, budget=budget)
+            self.close(got, backend.hidden(prompt[:, :offset + 1])[:, -1:, :])
+            self.assertEqual(cache.offset, offset + 1)
+
+    def test_rollout_and_terminal_decode_offsets(self):
+        for family in ("qwen3", "qwen2", "llama"):
+            backend = tiny_backend(family)
+            inner = InnerLink(8)
+            embeds = backend.embed([1, 2, 3])
+            budget = Budget(Limits())
+            for steps in (1, 2, 4):
+                records = []
+                cached = latent_rollout(backend, inner, embeds, steps, budget, cached=True,
+                                        observe=records.append)
+                self.close(cached, latent_rollout(backend, inner, embeds, steps, budget))
+                self.assertEqual(records[0]["consumed_positions"], 3 + steps - 1)
+        baseline = _greedy(backend, embeds, 4, None, budget)
+        for samples, eos in ((4, baseline[0]), (1, None), (4, None)):
+            records = []
+            cached = _greedy(backend, embeds, samples, eos, budget, cached=True,
+                             observe=records.append)
+            self.assertEqual(cached, _greedy(backend, embeds, samples, eos, budget))
+            self.assertEqual(records[0]["consumed_positions"], 3 + len(cached) - 1)
+
+    def test_owner_and_cancelled_append_do_not_advance_offset(self):
+        backend, other = tiny_backend(), tiny_backend()
+        embed = backend.embed([1])
+        cache = backend.new_cache()
+        budget = Budget(Limits())
+        with self.assertRaisesRegex(ValueError, "owner"):
+            other.prefill_embeddings(embed, cache=cache, chunk_size=1, budget=budget)
+        backend.prefill_embeddings(embed, cache=cache, chunk_size=1, budget=budget)
+        with self.assertRaises(Cancelled):
+            backend.append_embeddings(embed, cache=cache, expected_offset=1,
+                                      budget=Budget(Limits(), cancelled=lambda: True))
+        self.assertEqual(cache.offset, 1)
+
+    def test_three_round_smoke_ordinary_matches_oracle(self):
+        limits = Limits(rounds=3, latent_steps=4, max_tokens=5, max_context=64)
+        uncached = smoke(budget=Budget(limits))
+        cached = smoke(budget=Budget(limits), cache="ordinary")
+        self.assertEqual(uncached["token_ids"], cached["token_ids"])
+        self.assertEqual([r["consumed_positions"] for r in uncached["stages"]],
+                         [r["consumed_positions"] for r in cached["stages"]])
+        self.assertGreater(cached["stages"][0]["cache_bytes"], 0)
+        compiled = smoke(budget=Budget(limits), cache="ordinary", compile_selection=True)
+        self.assertEqual(compiled["token_ids"], cached["token_ids"])
+        self.assertTrue(compiled["compiled_selection"])

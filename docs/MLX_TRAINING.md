@@ -1,0 +1,18 @@
+# Native training candidates
+
+Use a dedicated Apple Silicon Python 3.12 environment with `requirements-mlx-train.lock.txt`. Keep the independent Torch environment separate. No command downloads data, models, or tokenizer code. The worker checks host admission and owns MLX allocations, deadline, cancellation and checkpoint publication.
+
+```sh
+recursive-mas-mlx train-role --config /approved/role.json --output /private/role-run \
+  --memory-budget-bytes "$MLX_BUDGET" --host-reserve-bytes "$HOST_RESERVE"
+recursive-mas-mlx train-inner --config /approved/inner.json --output /private/inner-run \
+  --memory-budget-bytes "$MLX_BUDGET" --host-reserve-bytes "$HOST_RESERVE"
+recursive-mas-mlx train-outer --config /approved/outer.json --output /private/outer-run \
+  --memory-budget-bytes "$MLX_BUDGET" --host-reserve-bytes "$HOST_RESERVE"
+```
+
+Role config requires `role` (`planner`, `critic`, `solver`), `model_dir`, `dataset` and `microsteps`. The local JSONL contains grouped role supervision with question, plan, refined plan, and answer targets. The selected role updates only exact LoRA A/B leaves; base weights stay frozen. `scale` is direct MLX scale, not alpha divided by rank. Set accumulation, evaluation and checkpoint cadence in microsteps; ending or saving mid-update is rejected. The final held-out evaluation and immutable unfused export are separate from a production decision. A checkpoint `resume` restores optimizer, sampler and RNG state; `warm_start` imports only adapter weights and starts a new trajectory.
+
+Link config requires `bundle` (schema 2), local `dataset` and optimizer `updates`. Inner training requires one named `role`; it aligns hidden states to next-token embeddings at supervised positions. Outer training sets `rounds` and backpropagates through complete teacher-forced recursion with frozen models and inner links; a one-round run does not train the feedback edge. Link candidates publish declared endpoints, weight hashes, and training lineage, not just tensor shapes.
+
+Adapted role metadata alone does not authorize previous links. Seal a separate `training_seed` bundle to initialize training, train the inner links for the effective roles, assemble them into a new seed, and train the outer links against those exact inner identities. A final `trained` candidate requires the inner and outer training markers as `training_provenance` for every link. Neither a low perplexity nor synthetic continuation success qualifies an adapted model for inference.

@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-quantization, mlx-production-worker]
 specs:
   - docs/specs/mlx-production.md
@@ -51,7 +51,7 @@ Pinned upstream trainer saves weights only; durable full-state continuation is r
 
 ## Notes
 
-One synthetic Qwen2 optimizer step passed during planning. That does not validate the complete trainer, data, artifact, resume or quality workflow.
+The local role trainer exports unfused artifacts and distinguishes exact checkpoint continuation from adapter-only warm-start. Tiny fixture evidence uses a genuinely packed affine base; approved real role data and downstream link qualification remain outstanding.
 
 ## Follow-ups
 

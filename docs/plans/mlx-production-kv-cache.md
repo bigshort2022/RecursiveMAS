@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-contracts]
 specs:
   - docs/specs/mlx-production.md
@@ -53,7 +53,7 @@ Hidden-state equivalence on tiny models is not full-size numeric qualification. 
 
 ## Notes
 
-Planning probe already demonstrated four cached latent steps on three tiny families; the full fixtures and decoder/recurrence paths above remain unimplemented.
+Ordinary KV and uncached oracle are selectable via `--cache ordinary` and `--cache uncached`; latent/decode ablations are also selectable. Tiny tests cover family cache parity, 255/256/257 growth, consumed offsets, cancellation and recurrence. Production-size, compiled-model export and residual dispatch evidence are not established.
 
 ## Follow-ups
 

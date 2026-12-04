@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-worker, mlx-production-benchmarks, mlx-production-kv-cache, mlx-production-quantization, mlx-production-qlora, mlx-production-link-training]
 specs:
   - docs/specs/mlx-production.md
@@ -40,7 +40,7 @@ Integrate `recursive_mlx/{backend,bundle,runner,controller,cli}.py`, shared prof
 - [ ] CPU and trusted Metal tiers pass, full-model evidence is reproducible, clean install works offline and rollback reproduces the prior release's supported behavior.
 - [ ] Capability status and required opt-ins match qualification records; docs never imply all styles, model quality, hard memory isolation, speedup, or deployed service support beyond exercised profiles.
 
-Proposed campaign: `recursive-mas-mlx benchmark --protocol /approved/protocol.json --output /private/qualification-run`; `recursive-mas-mlx qualify --reports /private/qualification-run --policy /approved/policy.json`; `recursive-mas-mlx doctor --profile /approved/profile.json`. All are planned command surfaces and must be implemented/documented before use. Focused integration check: `python -m unittest discover -s tests_mlx -p test_training_pipeline.py -v`, plus actual CLI/API workflow and full qualified suites once after coherent integration.
+Executable campaign: see [paired campaigns and cold/warm receipt commands](../MLX_BENCHMARKS.md) and `recursive-mas-mlx doctor`. Focused checks: `python -m unittest discover -s tests_mlx -p test_training_pipeline.py -v` and `python -m unittest discover -s tests_mlx -p test_native_pipeline.py -v`. Full-size profile graduation still requires approved artifacts and qualification evidence.
 
 ## Risks / unknowns
 
@@ -48,7 +48,7 @@ Approved checkpoints or full cross-round training may not fit the intended Mac. 
 
 ## Notes
 
-No production metrics, release, model acquisition or training completion is claimed by this proposed plan.
+Experimental local integration and documented commands do not graduate any profile. Full-size approved model/tokenizer/link revisions, disjoint data and a verified target reserve/workload envelope are required before real qualification and soak.
 
 ## Follow-ups
 

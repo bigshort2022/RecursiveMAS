@@ -662,3 +662,63 @@ def build_math_prompt_bundle(
             mas_shape=mas_shape,
         ).replace(REFINED_SLOT, refined_output),
     )
+
+
+@dataclass(frozen=True)
+class PromptSegments:
+    prefix: list[int]
+    suffix: Optional[list[int]] = None
+
+
+def native_prompt(tokenizer, role, question, *, has_latent, date=None):
+    """Render the non-thinking sequential-light generation profile."""
+    slots = (PLANNER_SLOT, REFINED_SLOT, FEEDBACK_SLOT)
+    if any(slot in question for slot in slots):
+        raise ValueError("question contains a reserved latent-slot marker")
+    if role == "planner":
+        if has_latent:
+            prompt = build_math_planner_prompt_with_feedback_slot(question)
+            slot = FEEDBACK_SLOT
+        else:
+            prompt, slot = build_math_planner_prompt(question), None
+    elif role == "critic":
+        prompt, slot = build_math_refiner_prompt_with_slot(question), PLANNER_SLOT
+    elif role == "solver":
+        prompt, slot = build_math_solver_prompt_with_slots(question), REFINED_SLOT
+    else:
+        raise ValueError("unsupported sequential-light role")
+    if slot is not None and not has_latent:
+        raise ValueError("role requires an incoming latent slot")
+    rendered = render_native_chat(tokenizer, prompt, tokenize=slot is None, date=date)
+    if slot is None:
+        return PromptSegments(_token_ids(rendered))
+    if not isinstance(rendered, str) or rendered.count(slot) != 1:
+        raise ValueError("chat template must preserve exactly one latent slot")
+    prefix, suffix = rendered.split(slot)
+    return PromptSegments(
+        _token_ids(tokenizer.encode(prefix, add_special_tokens=False)),
+        _token_ids(tokenizer.encode(suffix, add_special_tokens=False)),
+    )
+
+
+def render_native_chat(tokenizer, prompt, *, tokenize, date=None):
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
+    options = dict(tokenize=tokenize, add_generation_prompt=True, enable_thinking=False)
+    if date is not None:
+        options["date_string"] = date
+    try:
+        return tokenizer.apply_chat_template(messages, **options)
+    except TypeError as exc:
+        if "enable_thinking" not in str(exc):
+            raise
+        options.pop("enable_thinking")
+        return tokenizer.apply_chat_template(messages, **options)
+
+
+def _token_ids(ids):
+    if not isinstance(ids, list) or not all(type(token) is int and token >= 0 for token in ids):
+        raise ValueError("unsupported chat-template token result")
+    return ids

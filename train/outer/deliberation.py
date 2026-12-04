@@ -8,7 +8,7 @@ import torch
 from torch.utils.data import DataLoader
 from transformers import get_constant_schedule_with_warmup, get_cosine_schedule_with_warmup
 
-from mas_prompt import (
+from recursive_mas.prompts import (
     DELIBERATION_FEEDBACK_SLOT,
     DELIBERATION_REFLECTOR_SLOT,
     build_deliberation_reflector_prompt,

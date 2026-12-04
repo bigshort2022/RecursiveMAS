@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-contracts, mlx-production-worker]
 specs:
   - docs/specs/mlx-production.md
@@ -47,7 +47,7 @@ Freezing parameters must not stop input gradients. Optimizer defaults and absent
 
 ## Notes
 
-Pure numerical prototyping can proceed after contracts, but node completion requires the supervised worker. Full checkpoint continuation and adapted-role acceptance require QLoRA integration in the release plan; the node does not claim production training alone.
+Native differentiable inner and complete teacher-forced sequential outer objectives use separate worker training operations and update-boundary checkpoints. Trained artifacts bind exact effective role and inner-link identities. Real-data training and downstream production qualification remain outstanding.
 
 ## Follow-ups
 

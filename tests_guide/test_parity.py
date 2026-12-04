@@ -1,23 +1,25 @@
+import argparse
 import contextlib
 import copy
 import hashlib
 import io
 import json
 import os
-import re
 import sys
 import tempfile
-import textwrap
 import time
 import unittest
 from datetime import date, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
+from inference import run
+from inference.inference_utils.inference_mas_results import reference_result
 from mas_guide.devtools import parity
 from mas_guide.errors import StateError
-from recursive_mlx.results import identity
+from recursive_mas.contracts import identity
 from tests_guide.test_bundles import make_sources
 
 N = parity.N
@@ -427,94 +429,27 @@ class AgreementTest(unittest.TestCase):
                 self.assertEqual(parity.answers_agree(a, b), parity.answers_agree(b, a))
 
 
-class DriftGuardTest(unittest.TestCase):
-    """The `reference` wrapper hooks into these exact names of the reference runner."""
-
-    def test_reference_runner_seams(self):
-        inference_mas = (ROOT / "inference/inference_utils/inference_mas.py").read_text()
-        self.assertEqual(len(re.findall(r"\bcompare_answers\(", inference_mas)), 1)
-        self.assertIn('"--result_jsonl"', inference_mas)
-        run_py = (ROOT / "inference/run.py").read_text()
-        self.assertRegex(run_py, r"from inference_utils import \([^)]*\binference_mas\b")
-        self.assertIn("def run_module(module, cli_args", run_py)
-        self.assertIn("run_module(module, cli)", run_py)
-        self.assertIn("redirect_stdout(capture.stdout)", run_py)
-
-
-FAKE_MAS = textwrap.dedent('''
-    """Stand-in for inference_utils.inference_mas: compare_answers once per problem."""
-    import json, pathlib, sys
-
-    def load_eval_questions_and_answers(**kwargs):
-        raise AssertionError("must not load an unpinned dataset")
-
-    def compare_answers(gold_text, pred_text, dataset_name="x"):
-        pred = pred_text.split("boxed{")[-1].rstrip("}") if "boxed{" in pred_text else None
-        return gold_text, pred, pred == gold_text, "", ""
-
-    def main():
-        args = sys.argv[1:]
-        path = args[args.index("--result_jsonl") + 1] if "--result_jsonl" in args else ""
-        dataset, questions, answers, metadata = load_eval_questions_and_answers(
-            dataset="math500", dataset_split="test", num_samples=20,
-            shuffle=False, return_metadata=True)
-        assert dataset == "HuggingFaceH4/MATH-500" and metadata is None
-        records = []
-        for i, (question, answer) in enumerate(zip(questions, answers)):
-            out = "work \\\\boxed{%d}" % (i if i != 3 else 99)
-            gold, pred, ok, _, _ = compare_answers(answer, out, dataset_name="m")
-            records.append({"sample_idx": i, "question": question, "gold_answer_raw": answer,
-                            "gold_answer_parsed": gold, "pred_answer_parsed": pred,
-                            "correct": ok})
-        print("Sample logs")
-        if pathlib.Path(__file__).with_name("fail").exists():
-            raise RuntimeError("CUDA out of memory")
-        if path:
-            with open(path, "w") as f:
-                for r in records:
-                    f.write(json.dumps(r) + "\\n")
-                f.write(json.dumps({"type": "summary", "accuracy": 95.0}) + "\\n")
-        print("accuracy=95.00% (19/20)")
-''')
-
-FAKE_RUN_PY = textwrap.dedent('''
-    """Stand-in for inference/run.py: same seams (inference_mas, run_module, main)."""
-    import contextlib, io, sys
-    import fake_mas as inference_mas
-
-    def run_module(module, cli_args):
-        old = sys.argv[:]
-        buf = io.StringIO()
-        try:
-            sys.argv = ["inference_mas"] + cli_args
-            with contextlib.redirect_stdout(buf):
-                module.main()
-        finally:
-            sys.argv = old
-        return "accuracy", 95.0, buf.getvalue()
-
-    def main():
-        assert "--do_sample" in sys.argv
-        overrides = [arg for flag, arg in zip(sys.argv, sys.argv[1:]) if flag == "--ckpt_override"]
-        assert {x.split("=", 1)[0] for x in overrides} == {"planner", "critic", "solver", "outer"}
-        assert all(__import__("pathlib").Path(x.split("=", 1)[1]).is_dir() for x in overrides)
-        print("[run] style=sequential_light")
-        # Like the real run.py: the sequential CLI carries no --result_jsonl.
-        run_module(inference_mas, ["--num_samples", sys.argv[sys.argv.index("--num_samples") + 1]])
-        return 0
-
-    if __name__ == "__main__":
-        raise SystemExit(main())
-''')
+def tiny_reference(config, paths, *, dataset_loader, report):
+    # The numerical boundary consumes the actual release config and the caller's pinned rows.
+    name, questions, golds, metadata = dataset_loader(
+        dataset=config.dataset, dataset_split=config.dataset_split,
+        num_samples=config.num_samples, shuffle=False, return_metadata=True,
+    )
+    outputs = [f"work \\boxed{{{i if i != 3 else 99}}}" for i in range(len(questions))]
+    grades = [parity.answer_grading.compare_answers(gold, text, name)
+              for gold, text in zip(golds, outputs, strict=True)]
+    correct = sum(grade[2] for grade in grades)
+    report("Sample logs")
+    return reference_result(
+        name, questions, golds, [outputs], [config.seed], [correct], correct,
+        math_grades=[grades], sample_metadata=metadata,
+    )
 
 
 class ReferenceRunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        (self.root / "inference").mkdir()
-        (self.root / "inference" / "run.py").write_text(FAKE_RUN_PY)
-        (self.root / "inference" / "fake_mas.py").write_text(FAKE_MAS)
         self.out = self.root / "guide_runs" / "parity" / "reference.json"
         self.sources = self.root / "sources"
         make_sources(self.sources)
@@ -526,14 +461,19 @@ class ReferenceRunTest(unittest.TestCase):
         })
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.boundary = mock.Mock(side_effect=tiny_reference)
+        module = SimpleNamespace(build_parser=lambda **_: argparse.ArgumentParser(),
+                                 execute=self.boundary)
+        patcher = mock.patch.object(run, "_family_module", return_value=module)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
-        sys.modules.pop("fake_mas", None)
         self.tmp.cleanup()
 
     def reference(self, *, dry_run=False):
         with contextlib.redirect_stderr(io.StringIO()):
-            return parity.reference(self.out, self.root, sources=self.sources,
+            return parity.reference(self.out, ROOT, sources=self.sources,
                                     math500=self.math500, dry_run=dry_run)
 
     def test_records_raw_outputs_and_restores_process_state(self):
@@ -543,9 +483,12 @@ class ReferenceRunTest(unittest.TestCase):
             summary = self.reference()
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual((sys.argv, sys.path), (argv, path))
-        # The wrapped runner function is restored on the shared module.
-        self.assertEqual(sys.modules["fake_mas"].compare_answers.__qualname__, "compare_answers")
         self.assertEqual(summary["n"], N)
+        config, paths = self.boundary.call_args.args
+        self.assertFalse(config.do_sample)
+        self.assertTrue(config.ans)
+        self.assertEqual(config.ans_max_new_tokens, 16)
+        self.assertEqual(paths.repo_paths["solver"], (self.sources / "solver").resolve())
         self.assertEqual(summary["reference_accuracy"], 0.95)
         doc = json.loads(self.out.read_text())
         self.assertEqual(doc["argv"], ["inference/run.py", *parity.REFERENCE_ARGS])
@@ -562,8 +505,8 @@ class ReferenceRunTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "output_exists")
 
     def test_dry_run_validates_inputs_without_importing_runner(self):
-        (self.root / "inference" / "run.py").write_text("raise AssertionError('must not import')")
-        report = self.reference(dry_run=True)
+        with mock.patch.object(parity, "_reference_runner", side_effect=AssertionError("must not import")):
+            report = self.reference(dry_run=True)
         self.assertEqual(report["status"], "planned")
         self.assertEqual(report["inputs"]["math500"]["sha256"],
                          hashlib.sha256(self.math500.read_bytes()).hexdigest())
@@ -575,45 +518,37 @@ class ReferenceRunTest(unittest.TestCase):
             self.reference()
         self.assertEqual(ctx.exception.code, "source_mismatch")
         self.assertIn("critic/model.safetensors", ctx.exception.message)
-        self.assertNotIn("fake_mas", sys.modules)
+        self.boundary.assert_not_called()
 
     def test_unpinned_dataset_refused_before_import(self):
         self.math500.write_bytes(self.math500.read_bytes() + b"\n")
         with self.assertRaises(StateError) as ctx:
             self.reference()
         self.assertEqual(ctx.exception.code, "dataset_mismatch")
-        self.assertNotIn("fake_mas", sys.modules)
+        self.boundary.assert_not_called()
 
     def test_failed_run_leaves_nothing_and_can_be_retried(self):
-        flag = self.root / "inference" / "fail"
-        flag.write_text("")
+        self.boundary.side_effect = RuntimeError("CUDA out of memory")
         with self.assertRaises(StateError) as ctx:
             self.reference()
         self.assertEqual(ctx.exception.code, "reference_failed")
         self.assertIn("CUDA out of memory", ctx.exception.message)
-        self.assertEqual(sys.modules["fake_mas"].compare_answers.__qualname__, "compare_answers")
         self.assertEqual(list(self.out.parent.iterdir()), [])
-        flag.unlink()
-        sys.modules.pop("fake_mas")
+        self.boundary.side_effect = tiny_reference
         self.assertEqual(self.reference()["n"], N)
 
-    def test_runner_failure_reported(self):
-        (self.root / "inference" / "run.py").write_text("def main():\n    raise RuntimeError('boom')\n"
-                                                         "inference_mas = None\nrun_module = None\n")
+    def test_reference_refuses_sample_id_mismatch_even_if_question_and_gold_match(self):
+        def bad_ids(config, paths, *, dataset_loader, report):
+            from dataclasses import replace
+            result = tiny_reference(config, paths, dataset_loader=dataset_loader, report=report)
+            return replace(result, samples=(replace(result.samples[0], sample_id="other-id"),
+                                            *result.samples[1:]))
+
+        self.boundary.side_effect = bad_ids
         with self.assertRaises(StateError) as ctx:
             self.reference()
-        self.assertEqual(ctx.exception.code, "reference_failed")
-        self.assertFalse(self.out.exists())
-
-    def test_join_detects_misaligned_calls(self):
-        records = [{"sample_idx": i, "question": "q", "gold_answer_raw": str(i),
-                    "pred_answer_parsed": str(i), "correct": True} for i in range(N)]
-        calls = [(str(i), f"\\boxed{{{i}}}", (str(i), str(i), True, "", "")) for i in range(N)]
-        self.assertEqual(len(parity._join_calls(records, calls)), N)
-        calls[5], calls[6] = calls[6], calls[5]
-        with self.assertRaises(StateError) as ctx:
-            parity._join_calls(records, calls)
         self.assertEqual(ctx.exception.code, "reference_mismatch")
+        self.assertFalse(self.out.exists())
 
 
 class CliTest(unittest.TestCase):

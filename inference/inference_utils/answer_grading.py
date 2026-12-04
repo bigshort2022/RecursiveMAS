@@ -9,6 +9,8 @@ import re
 from fractions import Fraction
 from typing import Optional, Tuple
 
+from recursive_mas.answers import extract_boxed_answer
+
 
 _GSM8K_KEYS = {"gsm8k", "openai/gsm8k"}
 _MATH500_KEYS = {"math500", "math-500", "huggingfaceh4/math-500"}
@@ -234,17 +236,6 @@ def medqa_gold_to_choice(sample: dict, default_choice: str = "A") -> str:
     return extract_choice_answer(default_choice, default="A")
 
 
-def extract_boxed_answer(text: str) -> Optional[str]:
-    text = _ensure_text(text)
-    boxed = re.findall(r"\\boxed\{([^{}]+)\}", text)
-    if boxed:
-        return boxed[-1].strip()
-    else:
-        boxed = re.findall(r"\\boxed\{(.*)\}", text)
-        if boxed:
-            return boxed[-1].strip()
-
-    return None
 
 
 def extract_pred_answer(text: str) -> Optional[str]:

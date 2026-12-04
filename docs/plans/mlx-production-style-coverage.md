@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-release]
 specs:
   - docs/specs/mlx-production.md
@@ -12,7 +12,7 @@ Extend native inference/training beyond sequential-light one exact family/topolo
 
 ## Implements
 
-`docs/specs/mlx-production.md` sections 1, 5, 8 and 11, additional-style scope; tool restrictions inherit `mlx-port.md` section12.
+`docs/specs/mlx-production.md` sections 1, 5, 8 and 11, additional-style scope; tool restrictions inherit [`mlx-port.md`](../specs/mlx-port.md) section 12.
 
 ## Files and ownership
 
@@ -46,7 +46,7 @@ Scaled/hybrid families can lack embedding or gradient APIs required by latent co
 
 ## Notes
 
-This is a later capability expansion, not a prerequisite to truthfully qualify the first sequential-light production profile.
+Experimental mixture, distillation and replay-only deliberation transitions have numerical fixture coverage. Released model family integration, style-specific training, live tool isolation and profile qualification do not inherit this evidence.
 
 ## Follow-ups
 

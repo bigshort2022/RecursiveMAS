@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-contracts, mlx-production-worker]
 specs:
   - docs/specs/mlx-production.md
@@ -56,7 +56,7 @@ Strict math equivalence is not solved by a single regex or unsafe symbolic evalu
 
 ## Notes
 
-Thresholds are proposed policy, not measured results. Hardware campaign and profile promotion are owned by `mlx-production-release`.
+`benchmark` and `qualify` exercise the cache comparison and independent strict scoring on bounded local receipts. Real cold/warm, resource and soak evidence remains a release gate. No C++ candidate was compared; no exposed residual dispatch evidence supports selecting one.
 
 ## Follow-ups
 

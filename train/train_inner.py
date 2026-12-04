@@ -3,6 +3,8 @@ import json
 import math
 import os
 import time
+import sys
+from pathlib import Path
 from typing import Optional
 
 import torch
@@ -13,6 +15,9 @@ try:
 except Exception:
     from transformers import AutoTokenizer
     from transformers.optimization import get_constant_schedule_with_warmup, get_cosine_schedule_with_warmup
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from data import ALL_MAS_ROLES, build_dataloader
 from model import INNER_ADAPTER_TYPES, INNER_ADAPTER_ALIASES, LatentReasoningModel, resolve_local_pretrained_path

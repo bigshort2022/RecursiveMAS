@@ -1,4 +1,6 @@
-# MLX inference preview: use cases and runbook
+# Historical MLX inference preview
+
+> This preserves the schema 1 preview runbook and its evidence boundary. For current commands, schema 2 migration, and new experimental capabilities, use [Native MLX release status](MLX_PRODUCTION.md). Do not run the schema 1 examples below against the current release candidate.
 
 Read the [CTO summary](MLX_EXECUTIVE_SUMMARY.md) and [design](specs/mlx-port.md).
 This is **sequential-light, math/choice prompting, batch one, uncached, greedy inference**.

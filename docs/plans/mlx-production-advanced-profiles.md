@@ -1,5 +1,5 @@
 ---
-status: planned
+status: in-progress
 depends: [mlx-production-release]
 specs:
   - docs/specs/mlx-production.md
@@ -45,7 +45,7 @@ Quantized attention may materialize a large score matrix and increase prefill pe
 
 ## Notes
 
-These features are brainstormed and planned, not committed speedups. Measure workload demand before adding more kernels or scheduling abstractions.
+A bounded exact prefix snapshot utility has fixture coverage; it is not an enabled release profile. Cached inference exposes bounded prefill chunks and an optional best-effort token-ID stream. Neither has run a full-profile campaign. Quantized KV, batching and production mixed-precision qualification remain open.
 
 ## Follow-ups
 

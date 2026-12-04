@@ -104,7 +104,7 @@ class NativeTests(unittest.TestCase):
         from recursive_mlx.backend import tiny_backend
         from recursive_mlx.links import InnerLink
         from recursive_mlx.engine import latent_rollout
-        from recursive_mlx.contracts import Budget, Limits
+        from recursive_mas.contracts import Budget, Limits
 
         b, link = tiny_backend("qwen3", 8), InnerLink(8)
         e = b.embed([1, 2])
@@ -178,7 +178,7 @@ class NativeTests(unittest.TestCase):
                 )
             self.assertEqual(status, 1)
             self.assertEqual(
-                json.loads(output.getvalue())["error"]["code"], "ValueError"
+                json.loads(output.getvalue())["error"]["code"], "invalid"
             )
             self.assertFalse(destination.exists())
 

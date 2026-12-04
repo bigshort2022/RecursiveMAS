@@ -1,0 +1,33 @@
+name: MLX trusted fixture checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tiny:
+    # Never run fork contributions on a self-hosted machine. This job needs a
+    # manually authorized environment and an operator-managed pinned interpreter.
+    if: github.repository == 'bigshort2022/RecursiveMAS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/recursivemas-guided-workflow')
+    environment: mlx-trusted
+    runs-on: [self-hosted, macOS, ARM64, recursive-mas-mlx]
+    timeout-minutes: 10
+    env:
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      MLX_ENABLE_TF32: '0'
+      USE_TORCH: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      MLX_PYTHON: ${{ vars.MLX_FIXTURE_PYTHON }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          test -x "$MLX_PYTHON"
+          "$MLX_PYTHON" -m recursive_mlx smoke --cache ordinary --rounds 3
+          for suite in worker benchmark native_pipeline; do
+            "$MLX_PYTHON" -m unittest discover -s tests_mlx -p "test_${suite}.py" -v
+          done

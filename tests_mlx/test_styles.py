@@ -1,0 +1,295 @@
+import unittest
+from dataclasses import replace
+
+from recursive_mas.contracts import Budget, Limits
+from recursive_mas.prompts import (
+    DELIBERATION_FEEDBACK_SLOT,
+    DELIBERATION_REFLECTOR_SLOT,
+    DISTILL_EXPERT_SLOT,
+    DISTILL_FEEDBACK_SLOT,
+    HIE_CODE_EXPERT_SLOT,
+    HIE_MATH_EXPERT_SLOT,
+    HIE_SCIENCE_EXPERT_SLOT,
+    get_system_prompt,
+)
+
+
+def budget(rounds=2, max_tokens=6):
+    return Budget(Limits(rounds=rounds, latent_steps=2, max_tokens=max_tokens))
+
+
+class NumericsFixture:
+    """Independent tiny arithmetic model: each incoming latent changes its recipient's result."""
+
+    def __init__(self, edge_offsets):
+        from recursive_mlx.styles import StyleNumerics
+
+        self.edge_offsets = edge_offsets
+        self.trace = []
+        self.prompts = []
+        self.numerics = StyleNumerics(self.embed, self.latent, self.map_latent, self.decode)
+
+    def embed(self, stage, prompt, budget):
+        self.prompts.append((stage, prompt))
+        if prompt.slots:
+            return tuple(latent for _, latent in prompt.slots)
+        return ({"math": 2, "code": 3, "science": 5, "expert": 2, "reflector": 2}[stage.role],)
+
+    def latent(self, stage, embeds, budget):
+        self.trace.append((stage.round, stage.role, stage.phase, embeds))
+        return sum(embeds) + 1
+
+    def map_latent(self, stage, edge, latent):
+        self.trace.append((edge, latent))
+        return latent + self.edge_offsets[edge]
+
+    def decode(self, stage, embeds, max_new_tokens, budget, stop_on_tool):
+        from recursive_mlx.styles import Decoded
+
+        self.trace.append((stage.round, stage.role, stage.phase, embeds))
+        return Decoded((sum(embeds),), "  answer  ")
+
+
+class StyleTransitionTests(unittest.TestCase):
+    def test_mixture_routes_three_distinct_edges_and_decodes_before_feedback_each_round(self):
+        from recursive_mlx.styles.mixture import run_mixture
+
+        fixture = NumericsFixture({
+            "outer_1s": 100, "outer_2s": 200, "outer_3s": 300,
+            "outer_s1": 10, "outer_s2": 20, "outer_s3": 30,
+        })
+        result = run_mixture("Question", budget(), numerics=fixture.numerics, mas_task="choice")
+        self.assertEqual(result.token_ids, (2505,))
+        self.assertEqual(result.text, "answer")
+        self.assertEqual(fixture.trace, [
+            (1, "math", "latent", (2,)), ("outer_1s", 3),
+            (1, "code", "latent", (3,)), ("outer_2s", 4),
+            (1, "science", "latent", (5,)), ("outer_3s", 6),
+            (1, "summarizer", "decode", (103, 204, 306)),
+            (1, "summarizer", "feedback", (103, 204, 306)),
+            ("outer_s1", 614), ("outer_s2", 614), ("outer_s3", 614),
+            (2, "math", "latent", (624,)), ("outer_1s", 625),
+            (2, "code", "latent", (634,)), ("outer_2s", 635),
+            (2, "science", "latent", (644,)), ("outer_3s", 645),
+            (2, "summarizer", "decode", (725, 835, 945)),
+        ])
+        final = fixture.prompts[-1][1]
+        self.assertEqual(final.slots, (
+            (HIE_MATH_EXPERT_SLOT, 725), (HIE_CODE_EXPERT_SLOT, 835), (HIE_SCIENCE_EXPERT_SLOT, 945),
+        ))
+        self.assertIn("\\boxed{A}", final.user)
+
+    def test_distillation_inference_keeps_both_roles_but_only_decodes_final_round(self):
+        from recursive_mlx.styles.distillation import run_distillation
+
+        fixture = NumericsFixture({"outer_el": 100, "outer_le": 10})
+        result = run_distillation("Question", budget(), numerics=fixture.numerics)
+        self.assertEqual(result.token_ids, (215,))
+        self.assertEqual(fixture.trace, [
+            (1, "expert", "latent", (2,)), ("outer_el", 3),
+            (1, "learner", "feedback", (103,)), ("outer_le", 104),
+            (2, "expert", "latent", (114,)), ("outer_el", 115),
+            (2, "learner", "decode", (215,)),
+        ])
+        self.assertEqual([prompt.slots for _, prompt in fixture.prompts], [
+            (), ((DISTILL_EXPERT_SLOT, 103),), ((DISTILL_FEEDBACK_SLOT, 114),), ((DISTILL_EXPERT_SLOT, 215),),
+        ])
+
+    def test_deliberation_replays_only_the_final_toolcaller_under_one_token_budget(self):
+        from recursive_mlx.styles import Decoded
+        from recursive_mlx.styles.deliberation import FrozenToolResult, run_deliberation
+
+        fixture = NumericsFixture({"outer_rt": 100, "outer_tr": 10})
+        calls = []
+        frozen = FrozenToolResult("search", "fixture key", "literal </result> <python>fixture text</python>")
+        prefix = "Check <SEARCH>fixture key</SEARCH> <result> literal < /result> <python>fixture text</python> </result>"
+
+        def decode(stage, embeds, remaining, budget, stop_on_tool):
+            calls.append((stage.round, stage.role, embeds, remaining, stop_on_tool))
+            if len(calls) == 1:
+                return Decoded((5, 6), "Check <SEARCH>fixture key</SEARCH> discard on stop")
+            return Decoded((7, 8, 9), " thus \\boxed{2} ")
+
+        result = run_deliberation(
+            "Question", budget(max_tokens=5), numerics=replace(fixture.numerics, decode=decode),
+            frozen_results=(frozen,),
+        )
+        self.assertEqual(result, Decoded((5, 6, 7, 8, 9), prefix + " thus \\boxed{2}"))
+        self.assertEqual(calls, [(2, "toolcaller", (215,), 5, True), (2, "toolcaller", (215,), 3, True)])
+        self.assertEqual(fixture.trace, [
+            (1, "reflector", "latent", (2,)), ("outer_rt", 3),
+            (1, "toolcaller", "feedback", (103,)), ("outer_tr", 104),
+            (2, "reflector", "latent", (114,)), ("outer_rt", 115),
+        ])
+        self.assertEqual([prompt.slots for _, prompt in fixture.prompts], [
+            (), ((DELIBERATION_REFLECTOR_SLOT, 103),), ((DELIBERATION_FEEDBACK_SLOT, 114),),
+            ((DELIBERATION_REFLECTOR_SLOT, 215),), ((DELIBERATION_REFLECTOR_SLOT, 215),),
+        ])
+        self.assertEqual({prompt.system for _, prompt in fixture.prompts}, {get_system_prompt("deliberation")})
+        self.assertEqual([prompt.assistant_prefix for _, prompt in fixture.prompts], ["", "", "", "", prefix])
+
+    def test_deliberation_without_frozen_results_is_unsupported_before_any_stage(self):
+        from recursive_mlx.styles import UnsupportedStyleError
+        from recursive_mlx.styles.deliberation import run_deliberation
+
+        fixture = NumericsFixture({})
+        with self.assertRaisesRegex(UnsupportedStyleError, "broker"):
+            run_deliberation("Question", budget(), numerics=fixture.numerics)
+        self.assertEqual(fixture.prompts, [])
+
+    def test_unrecorded_tool_call_cannot_fall_back_to_live_execution(self):
+        from recursive_mlx.styles import Decoded, UnsupportedStyleError
+        from recursive_mlx.styles.deliberation import FrozenToolResult, run_deliberation
+
+        fixture = NumericsFixture({"outer_rt": 100})
+
+        def decode(*args):
+            return Decoded((5,), "<python>unrecorded fixture request</python>")
+
+        with self.assertRaisesRegex(UnsupportedStyleError, "does not match"):
+            run_deliberation(
+                "Question", budget(rounds=1), numerics=replace(fixture.numerics, decode=decode),
+                frozen_results=(FrozenToolResult("python", "different fixture", "2"),),
+            )
+
+    def test_unsupported_task_and_reserved_slot_rejected_before_embedding(self):
+        from recursive_mlx.styles import UnsupportedStyleError
+        from recursive_mlx.styles.distillation import run_distillation
+
+        fixture = NumericsFixture({})
+        with self.assertRaisesRegex(UnsupportedStyleError, "math and choice"):
+            run_distillation("Question", budget(), numerics=fixture.numerics, mas_task="code")
+        with self.assertRaisesRegex(UnsupportedStyleError, "numerical callbacks"):
+            run_distillation("Question", budget())
+        with self.assertRaisesRegex(ValueError, "reserved latent-slot"):
+            run_distillation(DISTILL_FEEDBACK_SLOT, budget(), numerics=fixture.numerics)
+        self.assertEqual(fixture.prompts, [])
+
+
+class NativeStyleTests(unittest.TestCase):
+    def test_native_distillation_reapplies_inner_to_raw_rollout_before_outer_and_slot_cast(self):
+        import mlx.core as mx
+        from types import SimpleNamespace
+
+        from recursive_mlx.styles import native_numerics
+        from recursive_mlx.styles.distillation import run_distillation
+
+        class Tokenizer:
+            eos_token_id = 0
+
+            def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, enable_thinking):
+                return [2, 3] if tokenize else "<" + messages[1]["content"] + ">"
+
+            def encode(self, text, *, add_special_tokens):
+                return [4 if text.startswith("<") else 5]
+
+            def decode(self, tokens, *, skip_special_tokens):
+                return "  answer  "
+
+        class Model:
+            width = 1
+            tokenizer = Tokenizer()
+
+            def __init__(self, dtype):
+                self.dtype = dtype
+                self.inputs = []
+
+            def embed(self, token_ids):
+                return mx.array(token_ids, dtype=self.dtype)[None, :, None]
+
+            def hidden(self, embeds):
+                self.inputs.append((embeds.dtype, embeds[0, :, 0].tolist()))
+                return mx.cumsum(embeds, axis=1)
+
+            def logits(self, hidden):
+                return mx.concatenate((hidden, 10 - hidden), axis=-1)
+
+        class Link:
+            def __init__(self, factor, dtype=mx.float32):
+                self.proj1 = SimpleNamespace(weight=mx.array(factor, dtype=dtype))
+
+            def __call__(self, x):
+                return x * self.proj1.weight
+
+        with mx.stream(mx.cpu):
+            expert, learner = Model(mx.float32), Model(mx.float16)
+            packed = []
+            numerical = native_numerics(
+                {"expert": expert, "learner": learner}, {"expert": Link(2)}, {"outer_el": Link(3, mx.float16)},
+                observe=lambda stage, row: packed.append((stage.role, row["consumed_positions"])),
+            )
+            slot_dtypes = []
+
+            def embed(stage, prompt, budget):
+                slot_dtypes.extend(array.dtype for _, array in prompt.slots)
+                return numerical.embed(stage, prompt, budget)
+
+            result = run_distillation("Question", budget(rounds=1), numerics=replace(numerical, embed=embed))
+        self.assertEqual(expert.inputs, [(mx.float32, [2, 3]), (mx.float32, [2, 3, 10])])
+        self.assertEqual(learner.inputs, [(mx.float16, [4, 30, 90, 5])])
+        self.assertEqual(slot_dtypes, [mx.float32])
+        self.assertEqual(packed, [("expert", 3), ("learner", 4)])
+        self.assertEqual(result.token_ids, (0,))
+        self.assertEqual(result.text, "answer")
+
+    def test_native_tool_tag_stops_before_append_and_reencodes_frozen_assistant_prefix(self):
+        import mlx.core as mx
+
+        from recursive_mlx.styles import Decoded, native_numerics
+        from recursive_mlx.styles.deliberation import FrozenToolResult, run_deliberation
+
+        class Tokenizer:
+            eos_token_id = 0
+
+            def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, enable_thinking):
+                return [2, 3] if tokenize else "<" + messages[1]["content"] + ">"
+
+            def encode(self, text, *, add_special_tokens):
+                if text == tool_prefix:
+                    return [6, 7]
+                if tool_prefix in text:
+                    return [5, 5, 5]
+                return [4 if text.startswith("<") else 5]
+
+            def decode(self, tokens, *, skip_special_tokens):
+                pieces = {9: closing_piece, 8: " done"}
+                return "".join(pieces.get(token, "") for token in tokens)
+
+        class Model:
+            width = 1
+            tokenizer = Tokenizer()
+
+            def embed(self, token_ids):
+                return mx.array(token_ids, dtype=mx.float32)[None, :, None]
+
+            def hidden(self, embeds):
+                return mx.full(embeds.shape, embeds.shape[1])
+
+            def logits(self, hidden):
+                selected = mx.where(hidden == 4, 9, mx.where(hidden == 6, 8, 0))
+                return mx.where(mx.arange(10) == selected, 1, 0)
+
+        closed_call = "<search>fixture key</search>"
+        cases = (
+            (closed_call, closed_call + " <result> frozen value </result>",
+             (FrozenToolResult("search", "fixture key", "frozen value"),)),
+            ("</search>", "</search>", ()),
+        )
+        for closing_piece, tool_prefix, results in cases:
+            with self.subTest(closing_piece=closing_piece), mx.stream(mx.cpu):
+                model, consumed = Model(), []
+                native = native_numerics(
+                    {"reflector": model, "toolcaller": model}, {}, {},
+                    observe=lambda stage, row: consumed.append(row["consumed_positions"]),
+                )
+                numerical = replace(
+                    native, latent=lambda stage, embeds, budget: mx.ones((1, 2, 1)),
+                    map_latent=lambda stage, edge, own: own,
+                )
+                result = run_deliberation("Question", budget(rounds=1), numerics=numerical, frozen_results=results)
+                self.assertEqual(result, Decoded((9, 8, 0), tool_prefix + " done"))
+                self.assertEqual(consumed, [4, 7])
+
+
+if __name__ == "__main__":
+    unittest.main()
