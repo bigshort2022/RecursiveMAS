@@ -77,6 +77,19 @@ STYLE_SPECS = {
     },
 }
 
+
+def style_topology(style):
+    if not isinstance(style, str) or style not in STYLE_SPECS:
+        raise ValueError("unsupported RecursiveMAS collaboration style")
+    family = STYLE_SPECS[style]["family"]
+    return FAMILY_ROLES[family], FAMILY_EDGES[family]
+
+
+FINAL_ROLE = {
+    "sequential_light": "solver", "sequential_scaled": "solver",
+    "mixture": "summarizer", "distillation": "learner", "deliberation": "toolcaller",
+}
+
 DATASET_DEFAULT_SPLIT = {
     "math500": "test",
     "math-500": "test",

@@ -3,115 +3,247 @@
 import math
 from dataclasses import asdict
 from pathlib import Path
+from sys import float_info
 
 from recursive_mas import metrics
-from recursive_mas.contracts import EvaluationReference, identity
+from recursive_mas.contracts import Budget, EvaluationReference, identity
 from recursive_mlx.bundle import sha256
 from recursive_mlx.results import atomic_json, private_directory
+from recursive_mlx.runner import read_samples
 
-from .measure import _read_json, recorded_result
-from .protocol import load_protocol
+from .measure import _arm_result, _generation_id, _read_json, _residency, _run_identity, _work, recorded_result
+from .protocol import describe_comparison, load_bundles, load_protocol, planned_ids
 from .report import TimingPair, paired_quality, paired_timing
 
 
-def _read_arm(root, protocol, phase):
+def _duration(value):
+    return type(value) in (int, float) and 0 <= value <= float_info.max
+
+
+def _completed_operation(root, protocol, phase, run_hash, trial_count, wall_floor):
+    path = root / "operation.json"
+    if not path.is_file():
+        return None
+    evidence = _read_json(path)
+    if not isinstance(evidence, dict):
+        raise ValueError("invalid completed benchmark operation receipt")
+    wall = evidence.get("operation_elapsed_s")
+    if (evidence.get("protocol_id") != protocol.id or evidence.get("phase") != phase
+            or type(evidence.get("worker_exit")) is not int or evidence["worker_exit"] != 0
+            or type(evidence.get("trial_count")) is not int or evidence["trial_count"] != trial_count
+            or evidence.get("run_hash") != run_hash or not _duration(wall) or wall < wall_floor):
+        raise ValueError(f"{phase} observation lacks matching completed operation evidence")
+    return evidence
+
+
+def _read_arm(root, protocol, phase, *, samples, bundles, comparison):
     report_path = root / "trials.json"
     if not report_path.is_file():
-        return {}
-    data = _read_json(report_path)
-    run = _read_json(root / "run.json")
-    run_id, run_hash = run["identity"], run["run_hash"]
-    if (identity(run_id) != run_hash or data["run_hash"] != run_hash
-            or data["protocol_id"] != protocol.id or run_id["protocol_id"] != protocol.id
-            or data["phase"] != phase or run_id["phase"] != phase
-            or data["synthetic"] is not protocol.synthetic):
+        return {}, None
+    data, run = _read_json(report_path), _read_json(root / "run.json")
+    if not isinstance(data, dict) or not isinstance(run, dict):
+        raise ValueError("invalid benchmark phase receipt")
+    rows = data.get("trials")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid benchmark trial receipts")
+    run_id, run_hash = run.get("identity"), run.get("run_hash")
+    if (not isinstance(run_id, dict) or identity(run_id) != run_hash or data.get("run_hash") != run_hash
+            or data.get("protocol_id") != protocol.id or run_id.get("protocol_id") != protocol.id
+            or data.get("phase") != phase or run_id.get("phase") != phase
+            or data.get("synthetic") is not protocol.synthetic):
         raise ValueError("benchmark identity mismatch")
     expected = {t.id: t for t in protocol.schedule(None if phase == "warm" else phase)}
-    observed = {}
-    for row in data["trials"]:
-        name = row["id"]
-        if name in observed or name not in expected or any(row[key] != value for key, value in asdict(expected[name]).items()):
+    observed, summary = {}, None
+    if protocol.schema == 2:
+        names = tuple(protocol.arms) if phase == "warm" else (next(iter(expected.values())).arm,)
+        runtime, host = run_id.get("runtime"), run_id.get("host")
+        if (not isinstance(runtime, dict) or not isinstance(host, dict)
+                or run_id != _run_identity(protocol, phase, names, runtime, host)
+                or type(data.get("schema")) is not int or data["schema"] != 2):
+            raise ValueError("benchmark v2 execution identity mismatch")
+        if data.get("comparison") != (comparison if phase == "warm" else None):
+            raise ValueError("benchmark comparison attribution does not match the frozen bundles")
+        if data.get("residency") != _residency(protocol, bundles, names):
+            raise ValueError("benchmark residency differs from admission for its executed arms")
+        if not all(_duration(data.get(k)) for k in ("verify_seconds", "load_seconds")):
+            raise ValueError("invalid benchmark operation phases")
+        if ([r.get("id") for r in rows] != list(expected)
+                or data.get("timing_boundary") != "synchronized_wall_not_gpu_only"
+                or data.get("filesystem_cache_state") != "uncontrolled"
+                or data.get("energy") != "unavailable"
+                or any(type(data.get(k)) is not int or not 0 <= data[k] <= protocol.memory_budget_bytes
+                       for k in ("peak_mlx_bytes", "active_mlx_bytes", "allocator_cache_bytes"))
+                or data["active_mlx_bytes"] > data["peak_mlx_bytes"]):
+            raise ValueError("invalid benchmark v2 schedule, timing boundary, or memory observation")
+        runtime_hash = identity(runtime)
+    elif run_id.get("bundle_id") != protocol.bundle_id:
+        raise ValueError("benchmark bundle identity mismatch")
+
+    for row in rows:
+        name = row.get("id")
+        if (not isinstance(name, str) or name in observed or name not in expected
+                or any(row.get(k) != v for k, v in asdict(expected[name]).items())):
             raise ValueError("unexpected or duplicate trial receipt")
-        result = recorded_result(root, run_hash, name, row["generation_run_id"])
-        resident, compute, commit = (row[key] for key in
-                                     ("resident_seconds", "compute_seconds", "commit_seconds"))
-        if (any(type(x) not in (float, int) or not math.isfinite(x) or x < 0
-                for x in (resident, compute, commit)) or resident <= 0
+        result = recorded_result(root, run_hash, name, row.get("generation_run_id"))
+        if protocol.schema == 2:
+            trial = expected[name]
+            arm = protocol.arms[trial.arm]
+            if (any(r.get("arm_id") != arm.id or r.get("bundle_id") != arm.bundle_id for r in (row, result))
+                    or trial.sample_id not in samples
+                    or row["generation_run_id"] != _generation_id(protocol, trial, samples[trial.sample_id],
+                                                                  runtime_hash)):
+                raise ValueError("benchmark receipt does not bind its frozen executed arm and input")
+            _arm_result(protocol, trial, result)
+        resident, compute, commit = (row.get(k) for k in ("resident_seconds", "compute_seconds", "commit_seconds"))
+        if (not all(_duration(x) for x in (resident, compute, commit)) or resident <= 0
                 or not math.isclose(resident, compute + commit, rel_tol=1e-6, abs_tol=1e-8)):
             raise ValueError("invalid benchmark timing decomposition")
-        if (row["output_tokens"] != len(result["token_ids"]) + len(result["retry_token_ids"])
-                or row["decoder_positions"] != sum(s["decoder_positions"] for s in result["stages"])):
+        work = _work(result, legacy=protocol.schema == 1)
+        if any(row.get(k) != v for k, v in work.items() if protocol.schema == 2 or k != "peak_stage_cache_bytes"):
             raise ValueError("benchmark work accounting differs from its receipt")
         observed[name] = (row, result)
-    return observed
+    if protocol.schema == 2:
+        floor = data["verify_seconds"] + data["load_seconds"] + sum(
+            row["resident_seconds"] for row, _ in observed.values()
+        )
+        operation = _completed_operation(root, protocol, phase, run_hash, len(observed), floor)
+        summary = {key: data[key] for key in (
+            "verify_seconds", "load_seconds", "timing_boundary", "run_hash", "residency",
+            "process_peak_rss_bytes", "host_memory_end",
+            "peak_mlx_bytes", "active_mlx_bytes", "allocator_cache_bytes", "filesystem_cache_state", "energy",
+        )}
+        summary.update(operation=operation, runtime=runtime, host=host)
+    return observed, summary
+
+
+def _token_match(a, b):
+    return all(a[k] == b[k] for k in ("token_ids", "retry_token_ids", "answer_retry"))
+
+
+def _exact_match(a, b):
+    return (_token_match(a, b) and a["text"] == b["text"]
+            and [s["consumed_positions"] for s in a["stages"]]
+            == [s["consumed_positions"] for s in b["stages"]]
+            and (a["cache_policy"] != b["cache_policy"]
+                 or [s["decoder_positions"] for s in a["stages"]]
+                 == [s["decoder_positions"] for s in b["stages"]]))
+
+
+def _role_work(result):
+    roles = {}
+    counts = ("decoder_positions", "consumed_positions", "latent_steps", "output_tokens", "prefill_chunks")
+    for stage in result["stages"]:
+        row = roles.setdefault(stage["role"], dict.fromkeys((*counts, "peak_stage_cache_bytes"), 0))
+        for key in counts:
+            row[key] += stage.get(key, 0)
+        row["peak_stage_cache_bytes"] = max(row["peak_stage_cache_bytes"], stage["cache_bytes"])
+    return roles
 
 
 def evaluate(protocol_path, reports, gold_path, output):
     protocol = load_protocol(protocol_path)
     reports, gold_path, output = Path(reports).resolve(), Path(gold_path).resolve(), Path(output)
-    if output.resolve().is_relative_to(reports) or output.resolve() in (gold_path, protocol.input):
+    destination = output.resolve()
+    if (destination.is_relative_to(reports)
+            or destination in (gold_path, protocol.input, Path(protocol_path).resolve())
+            or (protocol.schema == 2 and any(
+                destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values()
+            ))):
         raise ValueError("evaluation destination must be separate from inputs")
     gold = _read_json(gold_path)
     if not isinstance(gold, dict) or any(not isinstance(v, str) for v in gold.values()):
         raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
-    observed = _read_arm(reports / "warm", protocol, "warm")
+    samples, bundles, comparison = None, None, None
+    if protocol.schema == 2:
+        samples = {row["id"]: row for row in read_samples(protocol.input, Budget(protocol.limits))}
+        if not planned_ids(protocol) <= samples.keys():
+            raise ValueError("a planned benchmark ID is absent from the frozen input")
+        bundles = load_bundles(protocol, protocol.arms)
+        comparison = describe_comparison(protocol, bundles)
+    validation = {"samples": samples, "bundles": bundles, "comparison": comparison}
+    observed, warm_summary = _read_arm(reports / "warm", protocol, "warm", **validation)
+    runtime_anchor = warm_summary
+    has_warm_timing = protocol.schema == 1 or (warm_summary is not None and warm_summary["operation"] is not None)
     evaluator = metrics.score_math if protocol.task == "math" else metrics.score_choice
     observations, baseline, candidate, blocks, parity_failures = [], {}, {}, [], []
+    token_differences, cold_parity_failures = [], []
+    split_trials = 0
     for block, prompts in enumerate(protocol.warm_blocks):
         times = []
         for pos, sample in enumerate(prompts):
-            pair = []
-            answers = []
+            pair, answers = [], []
             for arm, decisions in (("baseline", baseline), ("candidate", candidate)):
                 match = observed.get(f"warm:{block}:{pos}:{arm}")
                 result = match[1] if match else None
                 parsed = evaluator(result.get("text") or "", gold[sample]) if result and sample in gold else None
                 verdict = parsed.correct if parsed and parsed.gold_status == "ok" else None
                 decisions[sample] = verdict
-                pair.append(match[0]["resident_seconds"] if match else None)
+                pair.append(match[0]["resident_seconds"] if match and has_warm_timing else None)
                 answers.append(result)
-                observations.append({"sample_id": sample, "arm": arm, "correct": verdict,
-                                     "prediction_status": parsed.prediction_status if parsed else "missing",
-                                     "gold_status": parsed.gold_status if parsed else "missing"})
-            if all(answers) and any(answers[0][k] != answers[1][k] for k in
-                                   ("token_ids", "retry_token_ids", "answer_retry")):
-                parity_failures.append(sample)
+                row = {"sample_id": sample, "arm": arm, "correct": verdict,
+                       "prediction_status": parsed.prediction_status if parsed else "missing",
+                       "gold_status": parsed.gold_status if parsed else "missing"}
+                if protocol.schema == 2 and result:
+                    row.update(arm_id=result["arm_id"], bundle_id=result["bundle_id"], work=_role_work(result),
+                               final_output_tokens=match[0]["final_output_tokens"],
+                               completed_output_tokens=match[0]["completed_output_tokens"])
+                    if "dispatch" in result:
+                        row["dispatch"] = result["dispatch"]
+                    if arm == "candidate" and any(s["prefill_chunks"] > 1 for s in result["stages"]):
+                        split_trials += 1
+                observations.append(row)
+            if all(answers):
+                token_parity = _token_match(*answers)
+                if not token_parity:
+                    token_differences.append(sample)
+                if protocol.exact and not (token_parity if protocol.schema == 1 else _exact_match(*answers)):
+                    parity_failures.append(sample)
             times.append(TimingPair(sample, *pair))
         blocks.append(times)
-    cold = []
-    cold_evidence = []
+    cold, cold_evidence = [], []
     for index, sample in enumerate(protocol.cold_prompts):
-        times = []
-        for arm in ("baseline", "candidate"):
+        times, results = [], []
+        for arm in protocol.arms:
             label = f"{index}:{arm}"
             folder = reports / f"cold-{index}-{arm}"
-            rows = _read_arm(folder, protocol, label)
-            operation = folder / "operation.json"
-            if rows and operation.is_file():
-                evidence = _read_json(operation)
-                row = rows[f"cold:{label}"][0]
-                wall = evidence.get("operation_elapsed_s")
-                if (evidence.get("protocol_id") != protocol.id or evidence.get("phase") != label
-                        or evidence.get("worker_exit") != 0 or evidence.get("trial_count") != 1
-                        or evidence.get("run_hash") != _read_json(folder / "run.json")["run_hash"]
-                        or type(wall) not in (float, int) or not math.isfinite(wall)
-                        or wall < row["resident_seconds"]):
-                    raise ValueError("cold observation lacks matching completed operation evidence")
-                times.append(wall)
-                cold_evidence.append(evidence)
-            else:
+            rows, summary = _read_arm(folder, protocol, label, **validation)
+            if not rows:
                 times.append(None)
+                continue
+            row, result = rows[f"cold:{label}"]
+            if summary is None:
+                operation = _completed_operation(folder, protocol, label, _read_json(folder / "run.json")["run_hash"],
+                                                 1, row["resident_seconds"])
+                if operation:
+                    cold_evidence.append(operation)
+            else:
+                if runtime_anchor is None:
+                    runtime_anchor = summary
+                elif any(runtime_anchor[k] != summary[k] for k in ("runtime", "host")):
+                    raise ValueError("benchmark phases require a matching host and runtime")
+                operation = summary["operation"]
+                if operation:
+                    results.append(result)
+                    cold_evidence.append({
+                        "arm": arm, "sample_id": sample, "result_hash": identity(result),
+                        "resident_seconds": row["resident_seconds"], **summary,
+                    })
+            times.append(operation["operation_elapsed_s"] if operation else None)
+        if len(results) == 2 and protocol.exact and not _exact_match(*results):
+            cold_parity_failures.append(sample)
         cold.append(TimingPair(sample, *times))
-    warmups = sum(all(f"warm:-1:{i}:{arm}" in observed for arm in ("baseline", "candidate"))
-                  for i in range(len(protocol.warmups)))
+    warmups = sum(all(f"warm:-1:{i}:{arm}" in observed for arm in protocol.arms)
+                  for i in range(len(protocol.warmups))) if has_warm_timing else 0
     evaluator_hash = sha256(metrics.__file__)
     result = {
-        "schema": 1,
+        "schema": protocol.schema,
         "evaluation_id": EvaluationReference(
-            identity({name: result["generation_run_id"] for name, (_, result) in observed.items()}),
-            identity(gold), evaluator_hash,
+            identity({name: r["generation_run_id"] if protocol.schema == 1 else identity(r)
+                      for name, (_, r) in observed.items()}), identity(gold), evaluator_hash,
         ).id,
-        "observation_id": identity({"warm": observed, "cold": cold_evidence}),
+        "observation_id": identity({"warm": observed, "cold": cold_evidence, **(
+            {"warm_operation": warm_summary} if protocol.schema == 2 else {}
+        )}),
         "protocol_id": protocol.id, "evaluator_hash": evaluator_hash,
         "quality": asdict(paired_quality([x for b in protocol.warm_blocks for x in b], baseline, candidate,
                                         synthetic=protocol.synthetic)),
@@ -122,6 +254,28 @@ def evaluate(protocol_path, reports, gold_path, output):
         "release_evidence": {"resource_soak": "not_established", "training": "not_established"},
         "cpp": "not_compared_no_residual_dispatch_evidence",
     }
+    if protocol.schema == 2:
+        if result["timing"]["status"] == "pass" and (
+            not protocol.exact or parity_failures or cold_parity_failures
+            or result["quality"]["status"] != "pass"
+            or (protocol.comparison == "chunk" and not split_trials)
+        ):
+            result["timing"]["status"] = "inconclusive"
+        result.update(
+            comparison=comparison,
+            timing_scope="same_logical_work_required" if protocol.exact else "changed_work_descriptive_only",
+            observations={
+                "warm_operation": warm_summary, "cold_operations": cold_evidence,
+                "token_differences": token_differences, "cold_parity_failures": cold_parity_failures,
+                "candidate_warm_prompts_with_split_prefill": split_trials,
+            },
+            independent_gates={
+                "held_out_and_downstream_links": "not_established",
+                "fused_requantized": "candidate_only" if protocol.comparison == "fused" else "not_measured",
+                "matched_pytorch": "comparison_only" if protocol.comparison == "pytorch" else "not_measured",
+                "speed_claim": "not_established",
+            },
+        )
     if output.exists() or output.is_symlink():
         raise ValueError("evaluation output must be new")
     private_directory(output.parent)

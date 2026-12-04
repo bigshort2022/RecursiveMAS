@@ -8,6 +8,8 @@ import time
 
 from dataclasses import asdict, dataclass, field
 
+from recursive_mas.catalog import style_topology
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -80,6 +82,10 @@ class Budget:
             raise ValueError("context budget exceeded; input was not truncated")
 
 
+AFFINE_KV = {"kv4": 4, "kv8": 8}
+CACHE_POLICIES = ("uncached", "latent", "decode", "ordinary", *AFFINE_KV)
+
+
 @dataclass(frozen=True)
 class ResolvedProfile:
     artifact_hash: str
@@ -91,13 +97,16 @@ class ResolvedProfile:
     precision: str = "artifact"
     decoder_policy: str = "greedy-eos-answer-retry-v1"
     prefill_chunk_size: int | None = None
+    batch_size: int = 1
+    prefix_bytes: int = 0
 
     def __post_init__(self):
         _digest(self.artifact_hash)
         _digest(self.runtime_hash)
-        if self.style != "sequential_light" or self.task not in ("math", "choice"):
+        style_topology(self.style)
+        if self.task not in ("math", "choice"):
             raise ValueError("unsupported native style/task")
-        if self.cache not in ("uncached", "latent", "decode", "ordinary"):
+        if self.cache not in CACHE_POLICIES:
             raise ValueError("unsupported native cache policy")
         if self.prefill_chunk_size is not None and (
             self.cache == "uncached" or type(self.prefill_chunk_size) is not int
@@ -197,6 +206,7 @@ class RunRequest:
     dry_run: bool = False
     allow_unqualified: bool = False
     chat_date: str | None = None
+    task: str = "math"
     cache: str = "uncached"
     compile_selection: bool = False
     prefill_chunk_size: int | None = None
@@ -204,14 +214,21 @@ class RunRequest:
     replicate: str = "default"
     benchmark_trial: str | None = None
 
+    batch_size: int = 1
+    prefix_bytes: int = 0
+    adapter: str | None = None
     link_kind: str | None = None
     in_dim: int | None = None
     out_dim: int | None = None
     bits: int | None = None
+    keep_float: tuple[str, ...] = ()
+    soak_arm: str = "candidate"
+    soak_duration_s: float = 1800.0
+    soak_trial_limit: int = 10000
 
     def __post_init__(self):
         if self.operation not in {
-            "infer", "smoke", "benchmark", "migrate", "seal", "convert", "quantize",
+            "infer", "smoke", "benchmark", "soak", "migrate", "seal", "convert", "quantize", "fuse",
             "role_train", "inner_train", "outer_train",
         }:
             raise ValueError("unsupported operation")
@@ -224,7 +241,9 @@ class RunRequest:
             raise ValueError("cancel_grace_s must be within 0..60")
         if self.chat_date is not None:
             chat_date(self.chat_date)
-        if self.cache not in ("uncached", "latent", "decode", "ordinary"):
+        if self.task not in ("math", "choice"):
+            raise ValueError("unsupported native inference task")
+        if self.cache not in CACHE_POLICIES:
             raise ValueError("unsupported native cache policy")
         if self.prefill_chunk_size is not None and (
             self.operation not in ("infer", "smoke") or self.cache == "uncached"
@@ -232,6 +251,14 @@ class RunRequest:
             or not 1 <= self.prefill_chunk_size <= min(self.limits.max_context, 32768)
         ):
             raise ValueError("prefill chunk size requires cached inference within the context bound")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 8:
+            raise ValueError("batch size must be an integer within 1..8")
+        if type(self.prefix_bytes) is not int or not 0 <= self.prefix_bytes <= 512 * 1024**2:
+            raise ValueError("prefix pool cap must be within 0..512 MiB")
+        if (self.batch_size != 1 or self.prefix_bytes) and (self.operation != "infer" or self.cache != "ordinary"):
+            raise ValueError("batch and prefix candidates require ordinary cached inference")
+        if self.batch_size != 1 and (self.prefix_bytes or self.compile_selection or self.stream_tokens):
+            raise ValueError("batched candidates do not combine with prefix reuse, compile or token streaming")
         if type(self.stream_tokens) is not bool or (
             self.stream_tokens and self.operation not in ("infer", "smoke")
         ):
@@ -244,12 +271,26 @@ class RunRequest:
             raise ValueError("migration requires source and destination")
         if self.operation == "seal" and not all((self.config, self.output)):
             raise ValueError("seal requires a local layout and prepared asset root")
-        if self.operation in ("benchmark", "role_train", "inner_train", "outer_train") and not all((self.config, self.output)):
+        if self.operation in ("benchmark", "soak", "role_train", "inner_train", "outer_train") and not all((self.config, self.output)):
             raise ValueError("operation requires a local config and a private output root")
         if self.operation == "quantize" and (
             self.bits not in (4, 8) or not all((self.input, self.output))
         ):
             raise ValueError("quantization requires a local source, new output and 4 or 8 bits")
+        if self.operation == "fuse" and (
+            self.bits not in (None, 4, 8) or not all((self.input, self.adapter, self.output))
+        ):
+            raise ValueError("fusion requires a local base, adapter and new output directory")
+        if (not isinstance(self.keep_float, (tuple, list)) or len(self.keep_float) > 512
+                or any(type(x) is not str or not 1 <= len(x) <= 256 for x in self.keep_float)
+                or (self.keep_float and self.operation != "quantize")):
+            raise ValueError("bounded float exceptions are only accepted for affine conversion")
+        if self.operation == "soak" and (
+            self.soak_arm not in ("baseline", "candidate")
+            or type(self.soak_duration_s) not in (int, float) or not 0 < self.soak_duration_s <= 12 * 3600
+            or type(self.soak_trial_limit) is not int or not 1 <= self.soak_trial_limit <= 100000
+        ):
+            raise ValueError("soak requires a bounded arm, duration and trial cap")
         if self.dry_run and self.operation != "infer":
             raise ValueError("dry-run is only supported for inference preflight")
         if self.operation == "convert" and not self.config:

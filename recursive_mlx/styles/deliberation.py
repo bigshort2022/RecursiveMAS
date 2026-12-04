@@ -32,23 +32,19 @@ class FrozenToolResult:
     result: str
 
 
-def _stop_at_tool_tag(backend, embeds, max_new_tokens, eos, budget, *, cached, chunk_size, observe):
+def _stop_at_tool_tag(backend, embeds, max_new_tokens, eos, budget, *, cached, chunk_size, observe,
+                      select_token, kv_bits=None):
     """Decode one chunk with a fresh stage and the reference's 16-token tag window."""
-    import mlx.core as mx
 
-    from ..engine import _Stage
+    from ..engine import _Stage, select_greedy
 
-    stage = _Stage(backend, budget, cached, chunk_size)
+    stage = _Stage(backend, budget, cached, chunk_size, kv_bits=kv_bits)
     tokens = []
     stopped_on_tool = False
     pending = embeds
     for index in range(max_new_tokens):
         logits = backend.logits(stage.hidden(pending))[0, -1]
-        finite, selected = mx.all(mx.isfinite(logits)), mx.argmax(logits)
-        mx.eval(finite, selected)
-        if not finite.item():
-            raise ValueError("non-finite toolcaller logits")
-        token = int(selected.item())
+        token = select_greedy(logits, select_token, budget)
         tokens.append(token)
         if token == eos or index + 1 == max_new_tokens:
             break

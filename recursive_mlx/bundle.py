@@ -8,8 +8,8 @@ import shutil
 from copy import deepcopy
 from pathlib import Path
 
-from recursive_mas.artifacts import builtin_model_config
-from recursive_mas.catalog import SEQUENTIAL_EDGES as EDGES, SEQUENTIAL_ROLES as ROLES
+from recursive_mas.artifacts import builtin_model_config, text_model_config
+from recursive_mas.catalog import SEQUENTIAL_ROLES, style_topology
 from recursive_mas.contracts import identity
 
 from .results import atomic_json
@@ -47,16 +47,14 @@ def validate_bundle(manifest, *, schema=None):
         if not isinstance(data.get(key), dict):
             raise ValueError("bundle requires object: " + key)
     version = data.get("schema")
-    if type(version) is not int or version not in (1, 2) or data.get("style") != "sequential_light":
-        raise ValueError("expected a declared schema 1 or 2 sequential_light bundle")
+    style = data.get("style")
+    if type(version) is not int or version not in (1, 2) or (version == 1 and style != "sequential_light"):
+        raise ValueError("expected schema 1 sequential_light or schema 2 bundle")
+    roles, edges = style_topology(style)
     if schema is not None and version != schema:
         raise ValueError(f"execution requires schema {schema}; migrate preview bundles explicitly")
-    if set(data.get("roles", {})) != set(ROLES) or set(data.get("outer", {})) != set(
-        EDGES
-    ):
-        raise ValueError(
-            "bundle must contain three roles and three directed outer links"
-        )
+    if set(data["roles"]) != set(roles) or set(data["outer"]) != set(edges):
+        raise ValueError("bundle roles and directed edges must match its style")
     root, inventory = manifest.parent, data.get("files", {})
     if not inventory:
         raise ValueError("bundle requires complete file checksums")
@@ -64,7 +62,7 @@ def validate_bundle(manifest, *, schema=None):
         name: checked_file(root, name, digest) for name, digest in inventory.items()
     }
     configs = {}
-    for role in ROLES:
+    for role in roles:
         row = data["roles"][role]
         if not isinstance(row, dict) or not all(
             isinstance(row.get(k), str) and row[k]
@@ -85,14 +83,14 @@ def validate_bundle(manifest, *, schema=None):
         cfg_path = local / "config.json"
         if cfg_path.relative_to(root).as_posix() not in paths:
             raise ValueError("missing model configuration")
-        configs[role] = cfg = builtin_model_config(local, expected_family=_ROLE_FAMILIES[role])
+        configs[role] = cfg = builtin_model_config(local, expected_family=_expected_family(style, role))
         if version == 1 and (cfg.get("quantization") or cfg.get("quantization_config")):
             raise ValueError("schema 1 requires unquantized roles")
         if row["inner"] not in paths:
             raise ValueError("missing inner link")
         if not any(local.glob("*.safetensors")):
             raise ValueError("model safetensors missing")
-    for name in EDGES:
+    for name in edges:
         if not isinstance(data["outer"][name], str) or data["outer"][name] not in paths:
             raise ValueError("missing outer link")
     peak = data.get("estimated_peak_bytes")
@@ -110,7 +108,13 @@ def validate_bundle(manifest, *, schema=None):
     return data, root, identity(data)
 
 
-_ROLE_FAMILIES = dict(zip(ROLES, ("qwen3", "llama", "qwen2")))
+_LIGHT_FAMILIES = dict(zip(SEQUENTIAL_ROLES, ("qwen3", "llama", "qwen2")))
+
+
+def _expected_family(style, role):
+    # The released light profile remains exact. Other style candidates admit
+    # supported decoders independently; their bundle is not the released one.
+    return _LIGHT_FAMILIES[role] if style == "sequential_light" else None
 
 
 def _directory_files(inventory, name):
@@ -128,6 +132,7 @@ def manifest_v2(data, root, *, configs=None):
     data = deepcopy(data)
     data["schema"] = 2
     data.setdefault("link_origin", "unqualified_local")
+    _, edges = style_topology(data["style"])
     if data["link_origin"] not in ("unqualified_local", "preview_migration", "training_seed", "trained"):
         raise ValueError("invalid link lineage origin")
     inventory = data["files"]
@@ -135,15 +140,23 @@ def manifest_v2(data, root, *, configs=None):
     for role, row in data["roles"].items():
         model_dir = row["model"]
         cfg = (
-            builtin_model_config(root / model_dir, expected_family=_ROLE_FAMILIES[role])
+            builtin_model_config(root / model_dir, expected_family=_expected_family(data["style"], role))
             if configs is None else configs[role]
         )
-        width = cfg.get("hidden_size")
+        width = text_model_config(cfg).get("hidden_size")
         if type(width) is not int or width <= 0:
             raise ValueError(f"{role} requires a logical hidden size")
         quant = cfg.get("quantization")
         files = _directory_files(inventory, model_dir)
-        if quant is not None:
+        if "fusion.json" in files:
+            from .fusion import verify_fused
+
+            proof = verify_fused(root / model_dir, files, cfg)
+            if proof["role"] != role or "adapter" in row or "conversion.json" in files:
+                raise ValueError("fused artifact must match its elected role without an additional adapter")
+            if data["link_origin"] not in ("training_seed", "trained"):
+                raise ValueError("fused role requires post-fusion link training")
+        elif quant is not None:
             if (
                 not isinstance(quant, dict) or quant.get("mode") != "affine"
                 or quant.get("bits") not in (4, 8) or quant.get("group_size") != 64
@@ -163,14 +176,14 @@ def manifest_v2(data, root, *, configs=None):
         model_id = identity({"revision": row["revision"], "files": files})
         adapter = row.get("adapter")
         if adapter is not None:
-            from .training.artifacts import base_identity, verify_adapter
+            from .training.artifacts import base_identity_from_files, verify_adapter
 
             if not isinstance(adapter, str) or Path(adapter).is_absolute() or ".." in Path(adapter).parts:
                 raise ValueError("adapter must be an inventoried local directory")
             adapter_files = _directory_files(inventory, adapter)
             if "adapter_manifest.json" not in adapter_files:
                 raise ValueError("bundle lacks adapter inventory")
-            base = base_identity(root / model_dir)
+            base = base_identity_from_files(files)
             proof = verify_adapter(root / adapter, base_sha256=base.model_sha256, role=role)
             model_id = identity({"base": model_id, "adapter": proof["adapter_sha256"]})
             row["adapter_base_sha256"] = base.model_sha256
@@ -186,7 +199,7 @@ def manifest_v2(data, root, *, configs=None):
     }
     data["link_lineage"].update({
         edge: {"source": effective[src], "target": effective[dst], "sha256": inventory[data["outer"][edge]]}
-        for edge, (src, dst) in EDGES.items()
+        for edge, (src, dst) in edges.items()
     })
     if data["link_origin"] == "trained":
         _verify_trained_links(root, data, effective)
@@ -243,7 +256,7 @@ def _verify_trained_links(root, data, effective):
             endpoints.get(field) != value for field, value in lineage[key].items()
         ):
             raise ValueError("trained link lineage does not match effective model or weight")
-        if key in EDGES and inputs.get("inner_links") != {
+        if not key.startswith("inner_") and inputs.get("inner_links") != {
             name: row for name, row in lineage.items() if name.startswith("inner_")
         }:
             raise ValueError("trained outer links were not optimized against these inner links")
@@ -264,10 +277,12 @@ def seal_bundle(layout, destination, *, budget):
     if not layout.is_file() or layout.stat().st_size > 1024 * 1024:
         raise ValueError("seal layout must be a bounded regular JSON file")
     data = json.loads(layout.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not all(
-        isinstance(data.get(key), dict) for key in ("roles", "outer")
-    ) or set(data["roles"]) != set(ROLES) or set(data["outer"]) != set(EDGES):
-        raise ValueError("layout must declare the sequential-light roles and edges")
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), dict) for key in ("roles", "outer")):
+        raise ValueError("layout must declare style roles and edges")
+    data.setdefault("style", "sequential_light")
+    roles, edges = style_topology(data["style"])
+    if set(data["roles"]) != set(roles) or set(data["outer"]) != set(edges):
+        raise ValueError("layout must declare roles and edges matching its style")
     lock_dir = root.parent / f".{root.name}.seal"
     with RunLock(lock_dir):
         info = root.stat()
@@ -275,7 +290,6 @@ def seal_bundle(layout, destination, *, budget):
             raise ValueError("bundle directory must be private and owner controlled")
         if path.exists() or path.is_symlink():
             raise FileExistsError("bundle already has a manifest")
-        data["style"] = "sequential_light"
         data["files"] = {}
         for item in root.rglob("*"):
             budget.check()

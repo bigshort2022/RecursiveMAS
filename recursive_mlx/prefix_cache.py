@@ -55,6 +55,34 @@ class PrefixStage:
 
 
 @dataclass(frozen=True, slots=True)
+class TextPrefill:
+    pool: "PrefixSnapshotPool"
+    key: TextPrefixKey
+    tail: mx.array | None
+    width: int
+
+    @property
+    def shape(self):
+        return (1, len(self.key.tokens) + (0 if self.tail is None else self.tail.shape[1]), self.width)
+
+    @property
+    def dtype(self):
+        return self.key.dtype
+
+    def start(self, backend, budget, chunk_size):
+        prefix = self.pool.prefill_text(backend, self.key, budget=budget, chunk_size=chunk_size)
+        hidden = prefix.last_hidden
+        rebuilt = 0 if prefix.hit else len(self.key.tokens)
+        if self.tail is not None:
+            hidden = backend.prefill_embeddings(
+                self.tail, cache=prefix.cache, chunk_size=chunk_size,
+                budget=budget, expected_offset=len(self.key.tokens),
+            )
+            rebuilt += self.tail.shape[1]
+        return prefix.cache, hidden, prefix.hit, rebuilt
+
+
+@dataclass(frozen=True, slots=True)
 class _Snapshot:
     layers: tuple[tuple[mx.array, mx.array], ...]
     last_hidden: mx.array

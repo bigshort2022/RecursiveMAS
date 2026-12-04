@@ -45,25 +45,24 @@ def file_sha256(path, *, budget=None):
     return digest.hexdigest()
 
 
-def base_identity(directory, *, budget=None):
-    """Hash local built-in model configuration, weights and tokenizer inputs."""
-    directory = Path(directory)
-    if not directory.is_dir():
-        raise ValueError("base model must be a pre-acquired local directory")
+def _base_kind(name):
+    weights = name.startswith("model") and name.endswith(".safetensors")
+    config = name in {"config.json", "generation_config.json", "model.safetensors.index.json"}
+    tokenizer = Path(name).suffix in {".json", ".jinja", ".model", ".txt", ".tiktoken"} and not (
+        config or name == "conversion.json"
+    )
+    return weights, config, tokenizer
+
+
+def base_identity_from_files(files):
     model, tokenizer = {}, {}
     has_weights = False
-    for path in sorted(directory.iterdir()):
-        name = path.name
-        weights = name.startswith("model") and name.endswith(".safetensors")
-        config = name in {"config.json", "generation_config.json", "model.safetensors.index.json"}
-        tokenizer_input = path.suffix in {".json", ".jinja", ".model", ".txt", ".tiktoken"} and not (
-            config or name == "conversion.json"
-        )
+    for name, digest in files.items():
+        weights, config, tokenizer_input = _base_kind(name)
         if not (weights or config or tokenizer_input):
             continue
-        if not path.is_file():
-            raise ValueError("base file inventory requires regular local files")
-        digest = file_sha256(path, budget=budget)
+        if not is_sha256(digest) or Path(name).name != name:
+            raise ValueError("base identity requires flat hashed files")
         model[name] = digest
         if tokenizer_input or name == "config.json":
             tokenizer[name] = digest
@@ -72,6 +71,21 @@ def base_identity(directory, *, budget=None):
         raise ValueError("local base must contain config.json and model safetensors")
     return BaseIdentity(identity({"domain": "role-base-v1", "files": model}),
                         identity({"domain": "role-tokenizer-v1", "files": tokenizer}))
+
+
+def base_identity(directory, *, budget=None):
+    """Hash local built-in model configuration, weights and tokenizer inputs."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise ValueError("base model must be a pre-acquired local directory")
+    files = {}
+    for path in sorted(directory.iterdir()):
+        if not any(_base_kind(path.name)):
+            continue
+        if not path.is_file():
+            raise ValueError("base file inventory requires regular local files")
+        files[path.name] = file_sha256(path, budget=budget)
+    return base_identity_from_files(files)
 
 
 def loader_config(model, *, targets, num_layers, rank, scale, dropout):

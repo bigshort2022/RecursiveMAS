@@ -11,7 +11,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from recursive_mas import prompts
-from recursive_mas.artifacts import builtin_model_config
+from recursive_mas.artifacts import FULL_HISTORY_FAMILIES, builtin_model_config
 from recursive_mas.contracts import canonical, identity
 
 from ..results import RunLock, StorageUncertain
@@ -319,6 +319,8 @@ def train_role(config_path, output, *, budget, emit):
     cfg = config.RoleConfig.read(config_path)
     budget.check(cfg.max_length)
     metadata = builtin_model_config(cfg.model_dir)
+    if metadata["model_type"] not in FULL_HISTORY_FAMILIES:
+        raise ValueError("role LoRA currently requires an admitted full-history decoder family")
     context = metadata.get("max_position_embeddings")
     if context is not None and (type(context) is not int or cfg.max_length > context):
         raise ValueError("training sequence limit exceeds the base's declared context")

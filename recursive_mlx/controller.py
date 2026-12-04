@@ -143,7 +143,7 @@ def run(request: RunRequest, *, on_event=None, cancellation=None) -> RunOutcome:
         if cancellation is not None and cancellation.is_set():
             return outcome("cancelled")
         payload = asdict(request)
-        for key in ("bundle", "input", "output", "config"):
+        for key in ("bundle", "input", "output", "config", "adapter"):
             if payload[key] is not None:
                 payload[key] = os.path.abspath(payload[key])
         payload["deadline"] = deadline

@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from threading import Event, current_thread, main_thread
 
-from recursive_mas.contracts import Limits, RunRequest, chat_date
+from recursive_mas.contracts import CACHE_POLICIES, Limits, RunRequest, chat_date
 
 
 class UsageError(ValueError):
@@ -26,7 +26,7 @@ def parser():
     )
     sub = p.add_subparsers(dest="command")
     smoke = sub.add_parser("smoke", help="Run tiny random native MLX models, no downloads.")
-    smoke.add_argument("--cache", choices=["uncached", "latent", "decode", "ordinary"], default="uncached")
+    smoke.add_argument("--cache", choices=CACHE_POLICIES, default="uncached")
     smoke.add_argument("--compile-selection", action="store_true")
     smoke.add_argument("--prefill-chunk-size", type=int)
     smoke.add_argument("--stream-tokens", action="store_true")
@@ -57,17 +57,29 @@ def parser():
         trainer = sub.add_parser(command, help="Train under the owned local worker.")
         trainer.add_argument("--config", type=Path, required=True)
         _work_limits(trainer, seconds=300)
-    _work_limits(benchmark, seconds=120)
-    benchmark.add_argument("--rounds", type=int, default=1)
-    benchmark.add_argument("--latent-steps", type=int, default=4)
-    benchmark.add_argument("--max-tokens", type=int, default=32)
-    benchmark.add_argument("--max-context", type=int, default=2048)
-    benchmark.add_argument("--max-samples", type=int, default=1000)
-    benchmark.add_argument("--allow-unqualified", action="store_true")
+    soak = sub.add_parser("soak", help="Run one bounded resident profile with fresh trial caches.")
+    soak.add_argument("--protocol", type=Path, required=True)
+    soak.add_argument("--arm", choices=("baseline", "candidate"), default="candidate")
+    soak.add_argument("--duration-s", type=float, default=1800)
+    soak.add_argument("--trial-limit", type=int, default=10000)
+    for campaign, seconds in ((benchmark, 120), (soak, 2700)):
+        _work_limits(campaign, seconds=seconds)
+        campaign.add_argument("--rounds", type=int, default=1)
+        campaign.add_argument("--latent-steps", type=int, default=4)
+        campaign.add_argument("--max-tokens", type=int, default=32)
+        campaign.add_argument("--max-context", type=int, default=2048)
+        campaign.add_argument("--max-samples", type=int, default=1000)
+        campaign.add_argument("--allow-unqualified", action="store_true")
     quantize = sub.add_parser("quantize-base", help="Create a local affine4/8 group64 model artifact.")
     quantize.add_argument("--source", type=Path, required=True)
     quantize.add_argument("--bits", type=int, choices=(4, 8), required=True)
+    quantize.add_argument("--keep-float", action="append", default=[], metavar="MODULE")
     _work_limits(quantize, seconds=300)
+    fuse = sub.add_parser("fuse-role", help="Fuse a verified local role LoRA into a new float or affine artifact.")
+    fuse.add_argument("--base", type=Path, required=True)
+    fuse.add_argument("--adapter", type=Path, required=True)
+    fuse.add_argument("--bits", type=int, choices=(4, 8), help="Requantize explicitly; default preserves float.")
+    _work_limits(fuse, seconds=300)
     sub.add_parser("doctor", help="Inspect local admission sensors without loading MLX.")
     sub.add_parser("capabilities", help="List experimental and unavailable capabilities.")
     sub.add_parser("status", help="Inspect the cooperative accelerator lease.")
@@ -93,13 +105,16 @@ def parser():
         "--output", type=Path, required=True, help="Private receipt directory."
     )
     run.add_argument("--memory-budget-bytes", type=int, required=True)
-    run.add_argument("--cache", choices=["uncached", "latent", "decode", "ordinary"], default="uncached")
+    run.add_argument("--cache", choices=CACHE_POLICIES, default="uncached")
     run.add_argument("--compile-selection", action="store_true")
     run.add_argument("--prefill-chunk-size", type=int)
     run.add_argument("--stream-tokens", action="store_true")
+    run.add_argument("--batch-size", type=int, default=1)
+    run.add_argument("--prefix-bytes", type=int, default=0)
     run.add_argument("--host-reserve-bytes", type=int, default=4 * 1024**3)
     run.add_argument("--cancel-grace-s", type=float, default=5)
     run.add_argument("--rounds", type=int, default=1)
+    run.add_argument("--task", choices=("math", "choice"), default="math")
     run.add_argument("--latent-steps", type=int, default=4)
     run.add_argument("--max-tokens", type=int, default=32)
     run.add_argument("--max-context", type=int, default=2048)
@@ -138,7 +153,7 @@ def main(argv=None):
                 "style": "sequential_light",
                 "sampling": "greedy",
                 "model_quality": "unqualified",
-                "training": "unsupported",
+                "training": "experimental",
                 "next": [
                     "python -m recursive_mlx --help",
                     "python -m recursive_mlx smoke",
@@ -166,9 +181,11 @@ def main(argv=None):
         elif args.command == "capabilities":
             out = {
                 "qualified": [],
-                "experimental": ["sequential_light", "ordinary_kv", "affine4", "affine8",
-                                 "role_qlora", "inner_link_training", "outer_link_training"],
-                "unsupported": ["live_tools", "batched_inference", "additional_family_artifacts"],
+                "experimental": ["sequential_light", "sequential_scaled", "mixture", "distillation",
+                                 "deliberation_fixture_replay", "ordinary_kv", "kv4", "kv8", "batch_inference",
+                                 "bounded_text_prefix", "affine4", "affine8", "role_qlora", "role_fusion",
+                                 "inner_link_training", "outer_link_training"],
+                "unsupported": ["live_tools", "hybrid_batching", "hybrid_quantized_kv"],
                 "cpp": "not_compared_no_residual_dispatch_evidence",
             }
         elif args.command == "status":
@@ -201,12 +218,14 @@ def main(argv=None):
             elif args.command == "migrate-bundle":
                 request = RunRequest("migrate", Limits(timeout_s=args.timeout_s),
                                      bundle=str(args.source), output=str(args.destination))
-            elif args.command == "benchmark":
+            elif args.command in ("benchmark", "soak"):
                 request = RunRequest(
-                    "benchmark", Limits(rounds=args.rounds, latent_steps=args.latent_steps,
+                    args.command, Limits(rounds=args.rounds, latent_steps=args.latent_steps,
                                         max_tokens=args.max_tokens, max_context=args.max_context,
                                         max_samples=args.max_samples, timeout_s=args.timeout_s),
-                    config=str(args.protocol), output=str(args.output), benchmark_trial=args.cold_trial,
+                    config=str(args.protocol), output=str(args.output), benchmark_trial=getattr(args, "cold_trial", None),
+                    soak_arm=getattr(args, "arm", "candidate"), soak_duration_s=getattr(args, "duration_s", 1800),
+                    soak_trial_limit=getattr(args, "trial_limit", 10000),
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,
                     allow_unqualified=args.allow_unqualified,
                 )
@@ -222,7 +241,14 @@ def main(argv=None):
                 request = RunRequest(
                     "quantize", Limits(timeout_s=args.timeout_s), input=str(args.source),
                     output=str(args.output), bits=args.bits,
+                    keep_float=args.keep_float,
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,
+                )
+            elif args.command == "fuse-role":
+                request = RunRequest(
+                    "fuse", Limits(timeout_s=args.timeout_s), input=str(args.base), adapter=str(args.adapter),
+                    output=str(args.output), bits=args.bits, memory_budget_bytes=args.memory_budget_bytes,
+                    reserve_bytes=args.host_reserve_bytes,
                 )
             elif args.command == "convert-link":
                 request = RunRequest(
@@ -240,9 +266,11 @@ def main(argv=None):
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,
                     cancel_grace_s=args.cancel_grace_s, dry_run=args.dry_run,
                     allow_unqualified=args.allow_unqualified, chat_date=args.chat_date,
+                    task=args.task,
                     cache=args.cache,
                     compile_selection=args.compile_selection,
                     prefill_chunk_size=args.prefill_chunk_size, stream_tokens=args.stream_tokens,
+                    batch_size=args.batch_size, prefix_bytes=args.prefix_bytes,
                 )
             stop = Event()
             with ExitStack() as handlers:
@@ -256,7 +284,7 @@ def main(argv=None):
                 print(json.dumps({"status": result.status, "error": result.error, **operation}))
                 return 1
             out = {**result.result, **operation}
-            if request.operation == "benchmark":
+            if request.operation in ("benchmark", "soak"):
                 from .results import atomic_json
 
                 # The resident worker cannot measure its own exit and reaping.

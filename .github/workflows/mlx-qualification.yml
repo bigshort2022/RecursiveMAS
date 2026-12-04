@@ -1,7 +1,12 @@
-name: MLX trusted fixture checks
+name: Trusted MLX qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      tier:
+        type: choice
+        options: [tiny, approved-campaign]
+        default: tiny
 
 permissions:
   contents: read
@@ -10,7 +15,7 @@ jobs:
   tiny:
     # Never run fork contributions on a self-hosted machine. This job needs a
     # manually authorized environment and an operator-managed pinned interpreter.
-    if: github.repository == 'bigshort2022/RecursiveMAS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/recursivemas-guided-workflow')
+    if: inputs.tier == 'tiny' && github.repository == 'bigshort2022/RecursiveMAS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/recursivemas-guided-workflow')
     environment: mlx-trusted
     runs-on: [self-hosted, macOS, ARM64, recursive-mas-mlx]
     timeout-minutes: 10
@@ -28,6 +33,33 @@ jobs:
       - run: |
           test -x "$MLX_PYTHON"
           "$MLX_PYTHON" -m recursive_mlx smoke --cache ordinary --rounds 3
-          for suite in worker benchmark native_pipeline; do
+          for suite in worker worker_profiles release_campaigns native_pipeline; do
             "$MLX_PYTHON" -m unittest discover -s tests_mlx -p "test_${suite}.py" -v
           done
+
+  approved-campaign:
+    if: inputs.tier == 'approved-campaign' && github.repository == 'bigshort2022/RecursiveMAS' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/recursivemas-guided-workflow')
+    environment: mlx-full-approved
+    runs-on: [self-hosted, macOS, ARM64, recursive-mas-mlx]
+    timeout-minutes: 360
+    env:
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      MLX_PYTHON: ${{ vars.MLX_CAMPAIGN_PYTHON }}
+      MLX_PROTOCOL: ${{ vars.MLX_APPROVED_PROTOCOL }}
+      MLX_GOLD: ${{ vars.MLX_APPROVED_GOLD }}
+      MLX_RESULT_ROOT: ${{ vars.MLX_PRIVATE_RESULT_ROOT }}
+      MLX_TRIAL_CAP: ${{ vars.MLX_SOAK_TRIAL_CAP }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          test -x "$MLX_PYTHON"
+          test -f "$MLX_PROTOCOL"
+          test -f "$MLX_GOLD"
+          test -d "$MLX_RESULT_ROOT"
+          "$MLX_PYTHON" -m recursive_mlx.benchmark.campaign --protocol "$MLX_PROTOCOL" \
+            --gold "$MLX_GOLD" --output "$MLX_RESULT_ROOT/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --trial-limit "$MLX_TRIAL_CAP"

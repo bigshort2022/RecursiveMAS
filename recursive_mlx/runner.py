@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from .bundle import sha256, validate_bundle
 from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS
-from recursive_mas.catalog import SEQUENTIAL_EDGES as EDGES, SEQUENTIAL_ROLES as ROLES
+from recursive_mas.catalog import style_topology
 from recursive_mas.contracts import Budget, GenerationRun, ResolvedProfile, chat_date, identity
 from .results import Receipts, RunLock, atomic_json
 
@@ -23,12 +23,15 @@ def runtime_identity():
     core = local.parent / "recursive_mas"
     source = {
         path.name: sha256(path)
-        for path in (local / name for name in ("backend.py", "bundle.py", "engine.py", "links.py", "runner.py"))
+        for path in (local / name for name in ("backend.py", "bundle.py", "engine.py", "links.py", "runner.py",
+                                               "resources.py", "prefix_cache.py", "batching.py", "batch_runtime.py",
+                                               "mistral.py", "telemetry.py"))
     }
     source.update({
         f"recursive_mas/{name}": sha256(core / name)
         for name in ("answers.py", "artifacts.py", "catalog.py", "prompts.py")
     })
+    source.update({f"styles/{path.name}": sha256(path) for path in sorted((local / "styles").glob("*.py"))})
     for name in ("artifacts.py", "config.py"):
         source[f"training/{name}"] = sha256(local / "training" / name)
     versions = {}
@@ -40,6 +43,57 @@ def runtime_identity():
         "dependencies": versions,
         "mlx_enable_tf32": os.environ.get("MLX_ENABLE_TF32", "default"),
     }
+
+
+def execute_sample(roles, inner, outer, question, budget, *, style="sequential_light", cache="uncached",
+                   chat_date=None, compile_selection=False, chunk_size=None, solver_only=False,
+                   emit=lambda _: None, prefix_pool=None, model_ids=None, stream_tokens=False,
+                   task="math", frozen_results=None):
+    from .engine import prompt_embeds, prompt_prefill, run_sequential
+
+    if style in ("sequential_light", "sequential_scaled"):
+        if prefix_pool is None:
+            build = partial(prompt_embeds, chat_date=chat_date)
+        else:
+            prompt_id = identity({"prompt": "native-v1", "date": chat_date})
+
+            def build(backend, role, text, incoming):
+                return prompt_prefill(backend, role, text, incoming, date=chat_date, pool=prefix_pool,
+                                      model_identity=model_ids[role], prompt_identity=prompt_id)
+
+        return run_sequential(roles, inner, outer, question, budget, emit=emit, build_prompt=build,
+                              cache=cache, compile_selection=compile_selection, chunk_size=chunk_size,
+                              solver_only=solver_only, stream_tokens=stream_tokens, chat_date=chat_date)
+    if prefix_pool is not None or solver_only or stream_tokens:
+        raise ValueError("prefix reuse, solver-only control and token streaming require sequential inference")
+    import time
+
+    from .styles import native_numerics
+    from .styles.deliberation import FrozenToolResult, run_deliberation
+    from .styles.distillation import run_distillation
+    from .styles.mixture import run_mixture
+
+    started = time.monotonic()
+    stages = []
+
+    def observe(stage, counts):
+        event = {"type": "stage_completed", "role": stage.role, "round": stage.round,
+                 "phase": stage.phase, **counts}
+        stages.append(event)
+        emit(event)
+
+    numerical = native_numerics(roles, inner, outer, cache=cache, chunk_size=chunk_size,
+                                chat_date=chat_date, observe=observe, compile_selection=compile_selection)
+    if style == "deliberation":
+        fixtures = None if frozen_results is None else tuple(FrozenToolResult(**row) for row in frozen_results)
+        decoded = run_deliberation(question, budget, numerics=numerical, mas_task=task, frozen_results=fixtures)
+    else:
+        executor = {"mixture": run_mixture, "distillation": run_distillation}[style]
+        decoded = executor(question, budget, numerics=numerical, mas_task=task)
+    return {"backend": "mlx", "style": style, "cache_policy": cache, "prefill_chunk_size": chunk_size,
+            "compiled_selection": compile_selection, "solver_only": False, "rounds": budget.limits.rounds,
+            "token_ids": list(decoded.token_ids), "text": decoded.text, "answer_retry": False,
+            "retry_token_ids": [], "stages": stages, "elapsed_s": time.monotonic() - started}
 
 
 def run(args, limits, *, budget=None, on_event=None):
@@ -57,7 +111,18 @@ def run(args, limits, *, budget=None, on_event=None):
     ):
         raise ValueError("declared bundle peak exceeds supplied memory budget")
     input_path = Path(args.input)
+    style = data["style"]
+    batch_size = getattr(args, "batch_size", 1)
+    prefix_bytes = getattr(args, "prefix_bytes", 0)
+    task = getattr(args, "task", "math")
+    chunk_size = getattr(args, "prefill_chunk_size", None)
+    if style not in ("sequential_light", "sequential_scaled") and (
+        batch_size != 1 or prefix_bytes or getattr(args, "stream_tokens", False)
+    ):
+        raise ValueError("requested advanced profile is only available for sequential styles")
     samples = read_samples(input_path, preflight_budget)
+    if any(("frozen_tools" in row) != (style == "deliberation") for row in samples):
+        raise ValueError("deliberation requires explicit frozen tool results; other styles do not accept them")
     # Never put output inside verified model artifacts or overwrite the input/bundle.
     output_path = Path(args.output)
     if output_path.is_symlink():
@@ -77,6 +142,8 @@ def run(args, limits, *, budget=None, on_event=None):
         "memory_enforcement": "cooperative_not_os_isolation",
         "model_quality": "unqualified",
         "chat_date": args.chat_date,
+        "style": style,
+        "task": task,
     }
     if args.dry_run:
         return planned
@@ -97,12 +164,13 @@ def run(args, limits, *, budget=None, on_event=None):
 
     from .admission import CapacityError
 
-    if inference_floor(root, data, limits, cache) > args.memory_budget_bytes:
+    if inference_floor(root, data, limits, cache, chunk_size=chunk_size,
+                       batch_size=batch_size, prefix_bytes=prefix_bytes) > args.memory_budget_bytes:
         raise CapacityError("weights, workspace and allocated KV exceed the inference budget")
     profile = ResolvedProfile(
         bundle_id, identity(runtime), identity({"template": "native-v1", "date": args.chat_date}),
-        cache=cache,
-        prefill_chunk_size=getattr(args, "prefill_chunk_size", None),
+        style=style, task=task, cache=cache, prefill_chunk_size=chunk_size,
+        batch_size=batch_size, prefix_bytes=prefix_bytes,
         decoder_policy=("greedy-eos-answer-retry-v1-compiled-selection"
                         if getattr(args, "compile_selection", False) else "greedy-eos-answer-retry-v1"),
     )
@@ -144,7 +212,7 @@ def run(args, limits, *, budget=None, on_event=None):
             atomic_json(output / "summary.json", report)
             return report
         import mlx.core as mx
-        from .engine import prompt_embeds, run_sequential
+        from .prefix_cache import PrefixSnapshotPool
 
         cancelled = [False]
         # Register restoration immediately after each successful state change, including setup.
@@ -170,29 +238,46 @@ def run(args, limits, *, budget=None, on_event=None):
             for owned in (roles, inner, outer):
                 cleanup.callback(owned.clear)
             check_memory()
-            for row in pending:
+            pool = PrefixSnapshotPool(prefix_bytes) if prefix_bytes else None
+            model_ids = {role: model["effective_model"] for role, model in data["roles"].items()} if pool else None
+            def emit_sample(row, event):
+                check_memory()
+                event = {"schema": 1, "sample_id": row["id"], **event}
+                if on_event is not None:
+                    on_event(event)
+                else:
+                    print(json.dumps(event), file=sys.stderr)
 
-                def emit(event):
-                    check_memory()
-                    event = {"schema": 1, "sample_id": row["id"], **event}
-                    if on_event is not None:
-                        on_event(event)
-                    else:
-                        print(json.dumps(event), file=sys.stderr)
-
-                result = run_sequential(
-                    roles, inner, outer, row["question"], budget, emit=emit,
-                    build_prompt=partial(prompt_embeds, chat_date=args.chat_date),
-                    cache=getattr(args, "cache", "uncached"),
-                    compile_selection=getattr(args, "compile_selection", False),
-                    chunk_size=getattr(args, "prefill_chunk_size", None),
-                    stream_tokens=getattr(args, "stream_tokens", False),
-                )
+            def commit_sample(row, result):
                 result["model_quality"] = "unqualified"
                 budget.check()
                 receipts.put(row["id"], result)
                 if on_event is not None:
                     on_event({"type": "sample_committed", "sample_id": row["id"]})
+
+            if batch_size > 1:
+                from .batch_runtime import run_batch
+
+                for start in range(0, len(pending), batch_size):
+                    batch = pending[start:start + batch_size]
+                    results = run_batch(
+                        roles, inner, outer, [row["question"] for row in batch], budget,
+                        chat_date=args.chat_date, chunk_size=chunk_size,
+                        emit=lambda lane, event: emit_sample(batch[lane], event),
+                    )
+                    for row, result in zip(batch, results, strict=True):
+                        commit_sample(row, result)
+            else:
+                for row in pending:
+                    result = execute_sample(
+                        roles, inner, outer, row["question"], budget, emit=partial(emit_sample, row),
+                        style=style, chat_date=args.chat_date, cache=cache,
+                        compile_selection=getattr(args, "compile_selection", False), chunk_size=chunk_size,
+                        stream_tokens=getattr(args, "stream_tokens", False),
+                        task=task,
+                        prefix_pool=pool, model_ids=model_ids, frozen_results=row.get("frozen_tools"),
+                    )
+                    commit_sample(row, result)
             budget.check()
             report = {
                 "status": "completed",
@@ -213,13 +298,14 @@ def load_roles(root, data, budget, memory_budget_bytes):
     from .links import load_link
 
     roles, inner, outer = {}, {}, {}
+    role_names, edges = style_topology(data["style"])
 
     def check():
         budget.check()
         if mx.get_peak_memory() > memory_budget_bytes:
             raise MemoryError("bundle loading exceeds memory budget")
 
-    for role in ROLES:
+    for role in role_names:
         check()
         row = data["roles"][role]
         roles[role] = load_backend(
@@ -228,7 +314,7 @@ def load_roles(root, data, budget, memory_budget_bytes):
         )
         inner[role] = load_link(root / row["inner"], roles[role].width)
         mx.eval(inner[role].parameters())
-    for edge, (src, dst) in EDGES.items():
+    for edge, (src, dst) in edges.items():
         check()
         outer[edge] = load_link(root / data["outer"][edge], roles[src].width, roles[dst].width)
         mx.eval(outer[edge].parameters())
@@ -247,11 +333,20 @@ def read_samples(source, budget):
     ids = set()
     for row in samples:
         if (
-            not isinstance(row, dict) or set(row) != {"id", "question"}
+            not isinstance(row, dict) or not {"id", "question"} <= set(row) <= {"id", "question", "frozen_tools"}
             or not isinstance(row["id"], str) or not 1 <= len(row["id"]) <= 256
             or not isinstance(row["question"], str) or not 1 <= len(row["question"]) <= 100000
             or row["id"] in ids
         ):
             raise ValueError("input requires unique string id and bounded nonempty question")
         ids.add(row["id"])
+        if "frozen_tools" in row:
+            tools = row["frozen_tools"]
+            if not isinstance(tools, list) or len(tools) > 5 or any(
+                not isinstance(x, dict) or set(x) != {"name", "request", "result"}
+                or x["name"] not in ("search", "python")
+                or any(type(x[key]) is not str or not 1 <= len(x[key]) <= 8192 for key in ("request", "result"))
+                for x in tools
+            ):
+                raise ValueError("frozen_tools requires at most five bounded inert fixture records")
     return samples

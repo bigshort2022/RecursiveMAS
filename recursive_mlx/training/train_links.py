@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass, fields
 from functools import partial
 from pathlib import Path
 
-from recursive_mas.catalog import SEQUENTIAL_EDGES, SEQUENTIAL_ROLES
+from recursive_mas.artifacts import builtin_model_config, text_model_config
+from recursive_mas.catalog import FINAL_ROLE, style_topology
 from recursive_mas.contracts import chat_date, identity
 
 from .. import bundle, runner
@@ -64,7 +65,7 @@ class _Config:
             if key != "resume" or raw.get(key) is not None:
                 raw[key] = _local(path.parent, raw[key], directory=key == "resume")
         cfg = cls(**raw)
-        if ((operation == "inner_train" and cfg.role not in SEQUENTIAL_ROLES)
+        if ((operation == "inner_train" and (type(cfg.role) is not str or not cfg.role))
                 or cfg.task not in ("math", "choice") or cfg.schedule not in ("constant", "cosine")):
             raise ValueError("unsupported link training role, task or schedule")
         for key, low, high in (("updates", 1, 10_000), ("max_length", 2, 32768), ("batch_size", 1, 32),
@@ -93,12 +94,19 @@ class _Config:
         return {k: v for k, v in asdict(self).items() if k not in {"bundle", "dataset", "resume", "checkpoint_every"}}
 
 
-def _bindings(operation, cfg):
+def _bindings(operation, cfg, style):
     if operation == "inner_train":
         return {f"inner_{cfg.role}": (cfg.role, cfg.role)}
-    from .outer import active_outer_edges
+    _, edges = style_topology(style)
+    if style in ("sequential_light", "sequential_scaled"):
+        from .outer import active_outer_edges
 
-    return {edge: SEQUENTIAL_EDGES[edge] for edge in active_outer_edges(cfg.rounds)}
+        active = active_outer_edges(cfg.rounds)
+    else:
+        from .style_data import active_style_edges
+
+        active = active_style_edges(style, cfg.rounds)
+    return {edge: edges[edge] for edge in active}
 
 
 def _estimate_bytes(cfg, data, root, endpoints, *, inner, budget):
@@ -106,9 +114,9 @@ def _estimate_bytes(cfg, data, root, endpoints, *, inner, budget):
     budget.check()
     resident = sum((root / path).stat().st_size for path in data["files"])
     work = 0
-    for role in ((cfg.role,) if inner else SEQUENTIAL_ROLES):
+    for role in ((cfg.role,) if inner else data["roles"]):
         budget.check()
-        model = json.loads((root / data["roles"][role]["model"] / "config.json").read_text(encoding="utf-8"))
+        model = text_model_config(builtin_model_config(root / data["roles"][role]["model"]))
         width = data["roles"][role]["hidden_size"]
         layers, heads, ff, vocab = (model.get(k) for k in ("num_hidden_layers", "num_attention_heads", "intermediate_size", "vocab_size"))
         if any(type(v) is not int or v <= 0 for v in (layers, heads, ff, vocab)):
@@ -118,7 +126,7 @@ def _estimate_bytes(cfg, data, root, endpoints, *, inner, budget):
         # scores even if the backend uses fused SDPA. Recompute does not relax admission.
         per_layer = 4 * (2 * heads * context**2 + context * (12 * width + 4 * ff))
         stage = per_layer * (1 if inner else layers)
-        if role == "solver" and not inner:
+        if role == FINAL_ROLE[data["style"]] and not inner:
             stage += 4 * 4 * context * vocab  # projected logits, CE and their gradients
         work += stage * (cfg.batch_size if inner else cfg.rounds)
     link_elements = 0
@@ -157,7 +165,9 @@ class _Sampler:
 
 def _runtime(mx, *, budget):
     directory = Path(__file__).parent
-    names = ("train_links.py", "link_data.py", "inner.py", "outer.py", "losses.py", "optim.py", "checkpoint.py", "config.py")
+    names = ("train_links.py", "link_data.py", "inner.py", "outer.py", "losses.py", "optim.py",
+             "checkpoint.py", "config.py", "style_data.py", "outer_mixture.py",
+             "outer_distillation.py", "outer_deliberation.py")
     environment = identity({"domain": "native-link-environment-v1", "runtime": runner.runtime_identity(),
                             "platform": platform.platform(), "device": str(mx.default_device()),
                             "sources": {p: artifacts.file_sha256(directory / p, budget=budget) for p in names}})
@@ -210,7 +220,7 @@ def _save(cfg, sampler, run, output, weights, moments, history):
         raise StorageUncertain(str(exc)) from exc
 
 
-def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output, budget, emit):
+def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output, budget, emit, style="sequential_light"):
     import mlx.core as mx
     import mlx.nn as nn
     import numpy as np
@@ -221,6 +231,7 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
     from .outer import outer_objective
 
     is_inner = operation == "inner_train"
+    styled = style not in ("sequential_light", "sequential_scaled")
     trainable = nn.Module()
     trainable.links = {name: inner[cfg.role] if is_inner else outer[name] for name in endpoints}
     trainable.set_dtype(mx.float32)
@@ -239,9 +250,19 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
 
         def differentiated(pack):
             projected = {edge: partial(apply_link, module) for edge, module in trainable.links.items()}
-            result = outer_objective(models, frozen, projected, pack, rounds=cfg.rounds,
-                                     max_latent_tokens=cfg.max_latent_tokens, supervise_final_only=cfg.supervise_final_only,
-                                     non_last_loss_weight=cfg.non_last_loss_weight, recompute=cfg.recompute)
+            if styled:
+                from .style_data import style_objective
+
+                result = style_objective(
+                    style, models, frozen, projected, pack, rounds=cfg.rounds,
+                    latent_steps=cfg.max_latent_tokens,
+                    nonfinal_loss_weight=0.0 if cfg.supervise_final_only else cfg.non_last_loss_weight,
+                    recompute=cfg.recompute,
+                )
+            else:
+                result = outer_objective(models, frozen, projected, pack, rounds=cfg.rounds,
+                                         max_latent_tokens=cfg.max_latent_tokens, supervise_final_only=cfg.supervise_final_only,
+                                         non_last_loss_weight=cfg.non_last_loss_weight, recompute=cfg.recompute)
             return result["loss"], *result["round_losses"]
 
         names = ("loss", *(f"round_{i + 1}_loss" for i in range(cfg.rounds)))
@@ -285,8 +306,12 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
                 accumulate([row.example() for row in batch], len(batch))
             else:
                 for row in batch:
-                    supervised += row.solver.supervised_tokens * cfg.rounds
-                    accumulate(row.example(models), 1)
+                    if styled:
+                        supervised += row.supervised_tokens * cfg.rounds
+                        accumulate(row.bind(models), 1)
+                    else:
+                        supervised += row.solver.supervised_tokens * cfg.rounds
+                        accumulate(row.example(models), 1)
             if sampler.cursor == sampler.size:
                 break  # The reference synchronizes its short last accumulation window.
 
@@ -332,12 +357,12 @@ def _publish(output, operation, cfg, *, modules, endpoints, data, bundle_id, run
     import mlx.core as mx
     from mlx.utils import tree_flatten
 
-    models = {name: data["roles"][name]["effective_model"] for name in SEQUENTIAL_ROLES}
+    models = {name: row["effective_model"] for name, row in data["roles"].items()}
     run_id = identity(asdict(run))
     trained, inventory = {}, {}
     lineage = data["link_lineage"]
     inputs = {"effective_models": models,
-              "inner_links": {f"inner_{role}": lineage[f"inner_{role}"] for role in SEQUENTIAL_ROLES} if operation == "outer_train" else {},
+              "inner_links": {f"inner_{role}": lineage[f"inner_{role}"] for role in models} if operation == "outer_train" else {},
               "initial_links": {name: lineage[name] for name in endpoints}}
     with tempfile.TemporaryDirectory(prefix=".pending-links-", dir=output) as tmp:
         stage = Path(tmp)
@@ -368,7 +393,7 @@ def _publish(output, operation, cfg, *, modules, endpoints, data, bundle_id, run
 
 
 def train_links(operation, config_path, output, *, budget, emit):
-    """Train an inner role or sequential-light outer edges under worker admission."""
+    """Train a role's inner links or a style's directed outer edges."""
     if operation not in ("inner_train", "outer_train"):
         raise ValueError("unsupported link training operation")
     budget.check()
@@ -387,8 +412,13 @@ def train_links(operation, config_path, output, *, budget, emit):
     if cfg.resume is not None and target.is_relative_to(cfg.resume):
         raise ValueError("link training output may not be inside a checkpoint")
     data, root, bundle_id = bundle.validate_bundle(cfg.bundle, schema=2)
-    endpoints = _bindings(operation, cfg)
+    style = data["style"]
+    role_names, _ = style_topology(style)
     is_inner = operation == "inner_train"
+    if is_inner and cfg.role not in role_names:
+        raise ValueError("inner role is not present in the bundle's style")
+    styled = style not in ("sequential_light", "sequential_scaled")
+    endpoints = _bindings(operation, cfg, style)
     estimate = _estimate_bytes(cfg, data, root, endpoints, inner=is_inner, budget=budget)
     if estimate > limit:
         raise MemoryError("estimated link training peak exceeds supplied memory budget")
@@ -398,18 +428,29 @@ def train_links(operation, config_path, output, *, budget, emit):
         import mlx.core as mx
 
         models, inner, outer = runner.load_roles(root, data, budget, limit)
-        roles = {name: (backend.tokenizer, backend.model.args.vocab_size) for name, backend in models.items()}
+        for backend in models.values():
+            backend.enable_input_gradients()
+        roles = {name: (backend.tokenizer, backend.args.vocab_size) for name, backend in models.items()}
         shared = {"max_length": cfg.max_length, "chat_date": cfg.chat_date, "solver_pre_question": cfg.solver_pre_question}
         if is_inner:
             tokenizer, vocab_size = roles[cfg.role]
             prepare = partial(link_data.prepare_inner, role=cfg.role, tokenizer=tokenizer, vocab_size=vocab_size, **shared)
+        elif styled:
+            from .style_data import prepare_style
+
+            if cfg.solver_pre_question:
+                raise ValueError("solver_pre_question applies to sequential training only")
+            prepare = partial(prepare_style, style=style, roles=roles, rounds=cfg.rounds,
+                              max_length=cfg.max_length, chat_date=cfg.chat_date)
         else:
             prepare = partial(link_data.prepare_outer, roles=roles, rounds=cfg.rounds, **shared)
 
         def prepare_row(row):
-            if row.get("task", cfg.task) != cfg.task:
+            if row.get("task", row.get("task_family", cfg.task)) != cfg.task or row.get("task_family", cfg.task) != cfg.task:
                 raise ValueError("row task differs from the configured task")
-            return prepare(row)
+            if styled and is_inner and "input_ids" not in row:
+                raise ValueError("non-sequential inner training requires the role's pre-tokenized teacher-forced row")
+            return prepare({"task": cfg.task, **row})
 
         rows, source_digest = link_data.read_dataset(cfg.dataset, prepare_row, budget=budget)
         if is_inner and not any(row.supervised_tokens for row in rows):
@@ -417,11 +458,11 @@ def train_links(operation, config_path, output, *, budget, emit):
         # Effective model IDs already bind all approved tokenizer files, so this
         # conservative tokenizer identity never accepts a changed tokenizer.
         tokenizer = identity({role: data["roles"][role]["effective_model"]
-                              for role in ((cfg.role,) if is_inner else SEQUENTIAL_ROLES)})
+                              for role in ((cfg.role,) if is_inner else role_names)})
         run = checkpoint.CheckpointIdentity(operation, bundle_id, source_digest, tokenizer,
                                             identity({"domain": "native-link-config-v1", **cfg.effective()}), _runtime(mx, budget=budget))
         modules, history, metrics = _train(operation, cfg, rows, models, inner, outer, endpoints=endpoints,
-                                           run=run, output=output, budget=budget, emit=emit)
+                                           run=run, output=output, budget=budget, emit=emit, style=style)
         manifest, digest = _publish(output, operation, cfg, modules=modules, endpoints=endpoints, data=data,
                                     bundle_id=bundle_id, run=run, history=history, metrics=metrics, estimate=estimate, budget=budget)
     return {"link_manifest": manifest, "link_manifest_sha256": digest, "bundle_id": bundle_id,

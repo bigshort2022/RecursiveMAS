@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, Literal, TypeVar
+from time import monotonic
 
-from recursive_mas.contracts import Budget
+from recursive_mas.contracts import AFFINE_KV, CACHE_POLICIES, Budget
 
 if TYPE_CHECKING:
     import mlx.core as mx
@@ -153,9 +154,10 @@ def _token_ids(ids):
 
 def native_numerics(
     roles: Mapping[str, Backend], inner: Mapping[str, InnerLink], outer: Mapping[str, OuterLink],
-    *, cache: Literal["uncached", "latent", "decode", "ordinary"] = "uncached",
+    *, cache: str = "uncached",
     chunk_size: int | None = None, chat_date: str | None = None,
     observe: Callable[[Stage, dict[str, int]], None] | None = None,
+    compile_selection: bool = False,
 ) -> StyleNumerics[mx.array]:
     """Bind prepared adapters inside an admitted worker; this does not qualify a family.
 
@@ -164,14 +166,16 @@ def native_numerics(
     """
     import mlx.core as mx
 
-    from ..engine import _eos_token_id, _greedy, latent_rollout
+    from ..engine import _compiled_select_token, _eos_token_id, _greedy, _select_token, latent_rollout
     from ..links import apply_link
     from .deliberation import _stop_at_tool_tag
 
-    if cache not in ("uncached", "latent", "decode", "ordinary"):
+    if cache not in CACHE_POLICIES:
         raise ValueError("unsupported stage cache policy")
-    cache_latent = cache in ("latent", "ordinary")
-    cache_decode = cache in ("decode", "ordinary")
+    kv_bits = AFFINE_KV.get(cache)
+    cache_latent = kv_bits is not None or cache in ("latent", "ordinary")
+    cache_decode = kv_bits is not None or cache in ("decode", "ordinary")
+    select_token = _compiled_select_token if compile_selection else _select_token
 
     def embed(stage, prompt, budget):
         model = roles[stage.role]
@@ -206,11 +210,14 @@ def native_numerics(
         return mx.concatenate(parts, axis=1)
 
     def latent(stage, embeds, budget):
+        started = monotonic()
         adapter = inner[stage.role]
-        reporter = (lambda row: observe(stage, row)) if observe is not None else None
+        reporter = (lambda row: observe(stage, {**row, "elapsed_s": monotonic() - started,
+                                                "latent_steps": budget.limits.latent_steps})) if observe is not None else None
         raw = latent_rollout(
             roles[stage.role], adapter, embeds, budget.limits.latent_steps, budget,
             cached=cache_latent, chunk_size=chunk_size, observe=reporter,
+            kv_bits=kv_bits,
         )
         return apply_link(adapter, raw, embeds.dtype)
 
@@ -221,18 +228,24 @@ def native_numerics(
         model = roles[stage.role]
         budget.check(embeds.shape[1] + max_tokens)
         eos = _eos_token_id(model.tokenizer)
-        reporter = (lambda row: observe(stage, row)) if observe is not None else None
+        started = monotonic()
+        counts = {}
+        reporter = counts.update if observe is not None else None
         if stop_on_tool:
             tokens, stopped_on_tool = _stop_at_tool_tag(
                 model, embeds, max_tokens, eos, budget,
                 cached=cache_decode, chunk_size=chunk_size, observe=reporter,
+                kv_bits=kv_bits, select_token=select_token,
             )
         else:
             tokens = _greedy(
                 model, embeds, max_tokens, eos, budget,
                 cached=cache_decode, chunk_size=chunk_size, observe=reporter,
+                kv_bits=kv_bits, select_token=select_token,
             )
             stopped_on_tool = False
+        if observe is not None:
+            observe(stage, {**counts, "elapsed_s": monotonic() - started, "output_tokens": len(tokens)})
         text = model.tokenizer.decode(tokens, skip_special_tokens=True)
         return Decoded(tuple(tokens), text, stopped_on_tool)
 

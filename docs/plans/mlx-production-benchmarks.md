@@ -48,7 +48,7 @@ Create `recursive_mas/metrics.py`, `recursive_mlx/benchmark/{__init__,protocol,m
 - [ ] Native comparison reports (if pursued) preserve hidden/mapped states, logits, tokens, offsets, finite/error/EOS/retry/cancellation semantics and completed output work; failed or inconclusive gates cannot promote a native speed claim.
 - [ ] Actual offline pipeline produces parseable protocol, inference/evaluation receipts and qualification report with evidence references and truthful synthetic-only status.
 
-Proposed checks: `python -m unittest discover -s tests_mlx -p test_evaluation.py -v` and `... -p test_benchmark.py -v`. Proposed runtime: `recursive-mas-mlx benchmark --protocol /approved/protocol.json --output /private/results`; real artifacts and accepted limits are required. No such project benchmark command exists today.
+Run `python -m unittest discover -s tests_mlx -p test_evaluation.py -v` and the `test_benchmark.py` / `test_release_campaigns.py` suites in their isolated environments. See [operator commands and matrix](../MLX_BENCHMARKS.md) for benchmark, real soak and offline rescoring.
 
 ## Risks / unknowns
 
@@ -56,7 +56,7 @@ Strict math equivalence is not solved by a single regex or unsafe symbolic evalu
 
 ## Notes
 
-`benchmark` and `qualify` exercise the cache comparison and independent strict scoring on bounded local receipts. Real cold/warm, resource and soak evidence remains a release gate. No C++ candidate was compared; no exposed residual dispatch evidence supports selecting one.
+The v2 paired matrix isolates stage KV, chunking, compilation, affine weights, adapted or fused models with retrained links, single-solver control and matched Torch references. Reports preserve exact arm and operation identities and distinguish logical work, warm resident, cold process and host synchronization phases. Real admission, quality, resource and soak evidence remains a release gate; no whole-stage C++ candidate is selected.
 
 ## Follow-ups
 

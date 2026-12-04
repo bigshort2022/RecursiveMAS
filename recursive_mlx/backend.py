@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import mlx.core as mx
 
 from recursive_mas.artifacts import BUILTIN_FAMILIES, builtin_model_config
+from .telemetry import wall
 
 
 @dataclass
@@ -13,6 +14,7 @@ class StageCache:
     layers: tuple
     offset: int = 0
     failed: bool = False
+    prefill_chunks: int = 0
 
     @property
     def nbytes(self):
@@ -23,33 +25,58 @@ class Backend:
     def __init__(self, model, tokenizer=None):
         if model.model_type not in BUILTIN_FAMILIES:
             raise ValueError("unsupported model family")
-        if "input_embeddings" not in inspect.signature(model.model.__call__).parameters:
+        self.family = model.model_type
+        self.text_model = getattr(model, "language_model", model)
+        self.args = self.text_model.args
+        if "input_embeddings" not in inspect.signature(self.text_model.model.__call__).parameters:
             raise ValueError("MLX-LM version lacks embedding input support")
         self.model, self.tokenizer = model, tokenizer
-        self.width = model.args.hidden_size
+        self.width = self.args.hidden_size
 
     def embed(self, token_ids):
-        return self.model.model.embed_tokens(mx.array([token_ids], dtype=mx.int32))
+        return self.text_model.model.embed_tokens(mx.array([token_ids], dtype=mx.int32))
+
+    @property
+    def embedding_dtype(self):
+        layer = self.text_model.model.embed_tokens
+        scales = getattr(layer, "scales", None)
+        return (scales if scales is not None else layer.weight).dtype
 
     def _hidden(self, embeds, cache):
         if embeds.ndim != 3 or embeds.shape[0] != 1 or embeds.shape[-1] != self.width:
             raise ValueError("only batch one with matching hidden width is supported")
         if embeds.shape[1] == 0:
             raise ValueError("empty decoder input")
+        if self.family == "mistral":
+            return self.model.supplied_hidden(embeds, cache)
+        if self.family in ("gemma3", "gemma3_text"):
+            # The pinned Gemma block scales its Python array object in place.
+            # Give it a fresh view, not the caller's embedding/gradient handle.
+            embeds = embeds.reshape(embeds.shape)
         dummy = mx.zeros(embeds.shape[:2], dtype=mx.int32)
-        return self.model.model(dummy, cache=cache, input_embeddings=embeds)
+        return self.text_model.model(dummy, cache=cache, input_embeddings=embeds)
 
     def hidden(self, embeds):
         return self._hidden(embeds, None)
 
-    def new_cache(self):
-        from mlx_lm.models.cache import KVCache, make_prompt_cache
+    def new_cache(self, *, kv_bits=None):
+        from mlx_lm.models.cache import ArraysCache, KVCache, QuantizedKVCache, RotatingKVCache, make_prompt_cache
 
         layers = tuple(make_prompt_cache(self.model))
-        if len(layers) != len(self.model.layers) or not layers or any(
-            type(layer) is not KVCache for layer in layers
-        ):
-            raise ValueError("model does not support exact ordinary KV for every layer")
+        admitted = {
+            "gemma3": (KVCache, RotatingKVCache), "gemma3_text": (KVCache, RotatingKVCache),
+            "qwen3_5": (KVCache, ArraysCache), "mistral": (KVCache, RotatingKVCache),
+        }.get(self.family, (KVCache,))
+        if len(layers) != len(self.model.layers) or not layers or any(type(layer) not in admitted for layer in layers):
+            raise ValueError("model cache layout cannot use its declared ordinary KV or native cache profile")
+        if kv_bits is not None:
+            if any(type(layer) is not KVCache for layer in layers):
+                raise ValueError("affine KV requires an exact full-history KV layout")
+            args = self.args
+            head_dim = getattr(args, "head_dim", None) or args.hidden_size // args.num_attention_heads
+            if kv_bits not in (4, 8) or head_dim % 64:
+                raise ValueError("affine KV requires 4/8-bit and a head dimension divisible by 64")
+            layers = tuple(QuantizedKVCache(group_size=64, bits=kv_bits) for _ in layers)
         return StageCache(self, layers)
 
     def _validate_cache(self, cache, expected_offset):
@@ -57,15 +84,16 @@ class Backend:
             raise ValueError("invalid stage cache owner")
         if cache.failed or cache.offset != expected_offset or len(cache.layers) != len(self.model.layers):
             raise ValueError("invalid stage cache state")
-        if not all(layer.offset == expected_offset for layer in cache.layers):
+        if not all(getattr(layer, "offset", expected_offset) == expected_offset for layer in cache.layers):
             raise ValueError("stage cache layer offset mismatch")
 
-    def _consume(self, embeds, cache, budget):
+    def _consume(self, embeds, cache, budget, *, prefill=False):
         end = cache.offset + embeds.shape[1]
         budget.check(end)
         try:
-            last = self._hidden(embeds, cache.layers)[:, -1:, :]
-            if any(layer.offset != end for layer in cache.layers):
+            with wall(budget, "prefill_graph_wall" if prefill else "append_graph_wall"):
+                last = self._hidden(embeds, cache.layers)[:, -1:, :]
+            if any(getattr(layer, "offset", end) != end for layer in cache.layers):
                 raise ValueError("model did not consume the expected positions")
         except Exception:
             cache.failed = True
@@ -73,24 +101,26 @@ class Backend:
         cache.offset = end
         return last
 
-    def prefill_embeddings(self, embeds, *, cache, chunk_size, budget):
-        self._validate_cache(cache, 0)
+    def prefill_embeddings(self, embeds, *, cache, chunk_size, budget, expected_offset=0):
+        self._validate_cache(cache, expected_offset)
         if embeds.ndim != 3 or not embeds.shape[1]:
             raise ValueError("empty or invalid prefill input")
         length = embeds.shape[1]
         if chunk_size is None:
-            chunk_size = length
+            chunk_size = min(length, 128) if hasattr(cache.layers[0], "bits") else length
         if type(chunk_size) is not int or chunk_size < 1:
             raise ValueError("prefill chunk size must be positive")
-        budget.check(length)
+        budget.check(expected_offset + length)
         for start in range(0, length, chunk_size):
             stop = start + chunk_size
             piece = embeds if chunk_size >= length else embeds[:, start:stop, :]
-            last = self._consume(piece, cache, budget)
+            last = self._consume(piece, cache, budget, prefill=True)
+            cache.prefill_chunks += 1
             if stop < length:
                 # Bound lazy graph growth between chunks (the final chunk is
                 # evaluated by the consumer together with selections/checks).
-                mx.eval(last, *(item for layer in cache.layers for item in layer.state))
+                with wall(budget, "prefill_wait_wall"):
+                    mx.eval(last, *(item for layer in cache.layers for item in layer.state))
         return last
 
     def append_embeddings(self, embeds, *, cache, expected_offset, budget):
@@ -100,9 +130,18 @@ class Backend:
         return self._consume(embeds, cache, budget)
 
     def logits(self, hidden):
-        if self.model.args.tie_word_embeddings:
-            return self.model.model.embed_tokens.as_linear(hidden)
-        return self.model.lm_head(hidden)
+        tied = getattr(self.text_model, "tie_word_embeddings", getattr(self.args, "tie_word_embeddings", False))
+        if tied:
+            return self.text_model.model.embed_tokens.as_linear(hidden)
+        return self.text_model.lm_head(hidden)
+
+    def enable_input_gradients(self):
+        if self.family == "qwen3_5":
+            # Pinned recurrent inference kernel has no VJP. Its differentiable
+            # fallback changes only this owned model's recurrent layers.
+            for layer in self.text_model.layers:
+                if layer.is_linear:
+                    layer.linear_attn.train()
 
 
 def tiny_backend(family="qwen3", hidden_size=8):
@@ -110,7 +149,7 @@ def tiny_backend(family="qwen3", hidden_size=8):
 
     if family not in BUILTIN_FAMILIES:
         raise ValueError("unsupported tiny family")
-    mod = import_module("mlx_lm.models." + family)
+    mod = import_module("recursive_mlx.mistral" if family == "mistral" else "mlx_lm.models." + family)
     cfg = dict(
         model_type=family,
         hidden_size=hidden_size,
@@ -126,6 +165,17 @@ def tiny_backend(family="qwen3", hidden_size=8):
     )
     if family == "qwen3":
         cfg["head_dim"] = hidden_size // 2
+    elif family in ("gemma3", "gemma3_text"):
+        cfg.update(num_hidden_layers=2, head_dim=hidden_size // 2, sliding_window=8,
+                   sliding_window_pattern=2, query_pre_attn_scalar=hidden_size // 2)
+        if family == "gemma3":
+            cfg = {"model_type": family, "text_config": {**cfg, "model_type": "gemma3_text"}, "vocab_size": cfg["vocab_size"]}
+    elif family == "qwen3_5":
+        cfg.update(num_hidden_layers=2, full_attention_interval=2, linear_num_value_heads=2,
+                   linear_num_key_heads=1, linear_key_head_dim=32, linear_value_head_dim=32,
+                   rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0})
+    elif family == "mistral":
+        cfg["sliding_window"] = 8
     model = mod.Model(mod.ModelArgs.from_dict(cfg))
     model.eval()
     mx.eval(model.parameters())
@@ -147,7 +197,7 @@ def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role
     from mlx_lm import load
     rope = config.get("rope_parameters")
     overrides = None
-    if rope is not None:
+    if rope is not None and config["model_type"] != "qwen3_5":
         # Transformers 5 nests these fields; MLX-LM 0.31.3 reads the legacy names.
         if not isinstance(rope, dict) or "rope_theta" not in rope:
             raise ValueError("rope_parameters requires a flat object with rope_theta")
@@ -156,12 +206,16 @@ def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role
             "rope_theta": rope["rope_theta"],
             "rope_scaling": None if scaling.get("rope_type") == "default" else scaling,
         }
-    model, tokenizer = load(
-        directory,
-        model_config=overrides,
-        tokenizer_config={"trust_remote_code": False, "local_files_only": True,
-                          "chat_template_type": False, "tool_parser_type": None},
-    )
+    tokenizer_config = {"trust_remote_code": False, "local_files_only": True,
+                        "chat_template_type": False, "tool_parser_type": None}
+    if config["model_type"] == "mistral":
+        from mlx_lm.utils import load_model, load_tokenizer
+        from .mistral import classes
+
+        model, effective = load_model(directory, model_config=overrides, get_model_classes=classes)
+        tokenizer = load_tokenizer(directory, tokenizer_config, eos_token_ids=effective.get("eos_token_id"))
+    else:
+        model, tokenizer = load(directory, model_config=overrides, tokenizer_config=tokenizer_config)
     if adapter_path is not None:
         attach_adapter(model, adapter_path, adapter)
         model.eval()

@@ -79,3 +79,25 @@ class CacheTests(unittest.TestCase):
         compiled = smoke(budget=Budget(limits), cache="ordinary", compile_selection=True)
         self.assertEqual(compiled["token_ids"], cached["token_ids"])
         self.assertTrue(compiled["compiled_selection"])
+
+    def test_affine_cache_uses_packed_backing_storage_and_exact_positions(self):
+        from mlx_lm.models.cache import QuantizedKVCache
+
+        budget = Budget(Limits(max_context=512))
+        model = tiny_backend("qwen3", 128)
+        float_cache = model.new_cache()
+        prompt = model.embed([1, 2] * 128)
+        reference = model.prefill_embeddings(prompt, cache=float_cache, chunk_size=16, budget=budget)
+        for bits in (4, 8):
+            packed = model.new_cache(kv_bits=bits)
+            result = model.prefill_embeddings(prompt, cache=packed, chunk_size=16, budget=budget)
+            self.assertEqual(packed.offset, 256)
+            self.assertIsInstance(packed.layers[0], QuantizedKVCache)
+            self.assertLess(packed.nbytes, float_cache.nbytes)
+            self.assertTrue(mx.all(mx.isfinite(result)).item())
+            self.assertLess(mx.mean(mx.abs(result - reference)).item(), 0.4)
+            model.append_embeddings(model.embed([1]), cache=packed, expected_offset=256, budget=budget)
+            self.assertEqual(packed.offset, 257)
+            self.assertEqual(packed.layers[0].keys[0].shape[-2], 512)
+        with self.assertRaisesRegex(ValueError, "head dimension"):
+            tiny_backend().new_cache(kv_bits=4)

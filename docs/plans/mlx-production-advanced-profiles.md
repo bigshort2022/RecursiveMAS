@@ -45,7 +45,7 @@ Quantized attention may materialize a large score matrix and increase prefill pe
 
 ## Notes
 
-A bounded exact prefix snapshot utility has fixture coverage; it is not an enabled release profile. Cached inference exposes bounded prefill chunks and an optional best-effort token-ID stream. Neither has run a full-profile campaign. Quantized KV, batching and production mixed-precision qualification remain open.
+Worker candidates now exercise bounded prefill chunks, byte-capped same-operation text prefix reuse, ordinary and affine4/8 group64 KV, independent batched decode and prefill, module float exceptions, and optional token observations. Hybrid/rotating batching and affine KV fail closed. Real per-profile sensitivity, context, precision, quality and residency sweeps are still required before promotion.
 
 ## Follow-ups
 

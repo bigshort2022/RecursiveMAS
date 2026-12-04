@@ -46,7 +46,7 @@ Scaled/hybrid families can lack embedding or gradient APIs required by latent co
 
 ## Notes
 
-Experimental mixture, distillation and replay-only deliberation transitions have numerical fixture coverage. Released model family integration, style-specific training, live tool isolation and profile qualification do not inherit this evidence.
+Local schema 2 bundles now exercise sequential-scaled, mixture, distillation and replay-only deliberation through the owned worker. The native teacher-forced outer jobs export their exact active edge sets, with independent Torch objective fixtures. Gemma, Mistral and Qwen3.5 preserve their natural sliding/recurrent forms on tiny inputs. These runs do not qualify released revisions, hardware envelopes, or a live tool broker.
 
 ## Follow-ups
 

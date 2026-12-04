@@ -32,12 +32,16 @@ def _execute(request, budget, emit):
         from .benchmark.measure import measure
 
         return measure(request, budget, emit)
+    if request.operation == "soak":
+        from .benchmark.soak import soak
+
+        return soak(request, budget, emit)
     budget.check()
     if request.operation == "infer":
         from .runner import run
 
         return run(request, request.limits, budget=budget, on_event=emit)
-    if request.operation in ("quantize", "role_train", "inner_train", "outer_train"):
+    if request.operation in ("quantize", "fuse", "role_train", "inner_train", "outer_train"):
         import mlx.core as mx
 
         mx.set_memory_limit(request.memory_budget_bytes)
@@ -49,12 +53,22 @@ def _execute(request, budget, emit):
             from .quantization import convert_base
 
             result = convert_base(request.input, request.output, bits=request.bits,
-                                  budget=budget, emit=emit)
+                                  budget=budget, emit=emit, keep_float=request.keep_float)
             return {
                 "quantization": result["quantization"], "coverage": result["coverage"],
                 "logical_width": result["logical_width"], "output": request.output,
                 "conversion_sha256": sha256(Path(request.output) / "conversion.json"),
             }
+        if request.operation == "fuse":
+            from pathlib import Path
+            from .bundle import sha256
+            from .fusion import fuse_base
+
+            result = fuse_base(request.input, request.adapter, request.output, bits=request.bits,
+                               budget=budget, emit=emit)
+            return {"output": request.output, "fusion_sha256": sha256(Path(request.output) / "fusion.json"),
+                    "quantization": result["quantization"], "logical_width": result["logical_width"],
+                    "qualification": "unqualified"}
         if request.operation == "role_train":
             from .training.role import train_role
 

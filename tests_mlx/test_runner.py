@@ -9,7 +9,7 @@ import mlx.core as mx
 from mlx.utils import tree_flatten
 
 
-def make_bundle(root):
+def make_bundle(root, *, style="sequential_light", width=8, families=None):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
@@ -17,16 +17,19 @@ def make_bundle(root):
     from recursive_mlx.backend import tiny_backend
     from recursive_mlx.links import InnerLink, OuterLink
     from recursive_mlx.bundle import manifest_v2, sha256
+    from recursive_mas.catalog import style_topology
 
     roles = {}
-    for role, family in (
-        ("planner", "qwen3"),
-        ("critic", "llama"),
-        ("solver", "qwen2"),
-    ):
+    role_names, edges = style_topology(style)
+    if families is None:
+        # The tiny WordLevel tokenizer cannot emulate Qwen2's byte-level
+        # encoding for every released style prompt (Qwen2 remains the light solver).
+        families = (("qwen3", "llama", "qwen2") if style == "sequential_light"
+                    else ("qwen3", "llama", "qwen3", "llama")[:len(role_names)])
+    for role, family in zip(role_names, families, strict=True):
         directory = root / role
         directory.mkdir()
-        b = tiny_backend(family, 8)
+        b = tiny_backend(family, width)
         mx.save_safetensors(
             str(directory / "model.safetensors"),
             dict(tree_flatten(b.model.parameters())),
@@ -47,20 +50,20 @@ def make_bundle(root):
         tokenizer.chat_template = "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
         tokenizer.save_pretrained(directory)
         link = root / (role + ".safetensors")
-        mx.save_safetensors(str(link), dict(tree_flatten(InnerLink(8).parameters())))
+        mx.save_safetensors(str(link), dict(tree_flatten(InnerLink(width).parameters())))
         roles[role] = {
             "model": role,
             "inner": link.name,
             "revision": "synthetic-fixture",
         }
     outer = {}
-    for edge in ("outer_12", "outer_23", "outer_31"):
+    for edge in edges:
         p = root / (edge + ".safetensors")
-        mx.save_safetensors(str(p), dict(tree_flatten(OuterLink(8, 8).parameters())))
+        mx.save_safetensors(str(p), dict(tree_flatten(OuterLink(width, width).parameters())))
         outer[edge] = p.name
     data = {
         "schema": 2,
-        "style": "sequential_light",
+        "style": style,
         "roles": roles,
         "outer": outer,
         "estimated_peak_bytes": 1000000,

@@ -10,7 +10,7 @@ from importlib.metadata import version
 from math import prod
 from pathlib import Path
 
-from recursive_mas.artifacts import builtin_model_config
+from recursive_mas.artifacts import FULL_HISTORY_FAMILIES, builtin_model_config
 from recursive_mas.contracts import identity
 
 from .admission import CapacityError
@@ -32,13 +32,14 @@ _METADATA = _TOKENIZER | {
 _FLOAT_DTYPES = {"F32": 4, "F16": 2, "BF16": 2}
 
 
-def _inventory(directory, budget):
+def _inventory(directory, budget, *, extra_files=()):
     files = {}
     for path in sorted(directory.iterdir()):
         budget.check()
         mode = path.lstat().st_mode
         if not stat.S_ISREG(mode) or mode & 0o111 or not (
-            path.name in _METADATA or path.name == "model.safetensors" or _SHARD.fullmatch(path.name)
+            path.name in _METADATA or path.name in extra_files or path.name == "model.safetensors"
+            or _SHARD.fullmatch(path.name)
         ):
             raise ValueError(f"unsupported model payload: {path.name}")
         files[path.name] = sha256(path)
@@ -52,12 +53,15 @@ def _read_object(path):
     return data
 
 
-def _validate_metadata(directory, files):
+def _validate_metadata(directory, files, *, allow_quantized=False):
     config = builtin_model_config(directory)
+    if config["model_type"] not in FULL_HISTORY_FAMILIES:
+        raise ValueError("affine weight conversion requires an admitted full-history decoder family")
     for row in (config, config.get("text_config")):
-        if isinstance(row, dict) and any(k in row for k in (
-            "quantization", "quantization_config", "quantize_activations", "compression_config",
-        )):
+        if isinstance(row, dict) and (
+            any(k in row for k in ("quantize_activations", "compression_config"))
+            or (not allow_quantized and any(k in row for k in ("quantization", "quantization_config")))
+        ):
             raise ValueError("source must be an unquantized float base model")
     if "tie_word_embeddings" in config and type(config["tie_word_embeddings"]) is not bool:
         raise ValueError("tie_word_embeddings must be a boolean")
@@ -163,7 +167,7 @@ def _tensors(module):
     }
 
 
-def _coverage(model, source_layout, bits):
+def _coverage(model, source_layout, bits, keep_float=()):
     import mlx.core as mx
     import mlx.nn as nn
 
@@ -184,7 +188,7 @@ def _coverage(model, source_layout, bits):
             "stored_shape": tensors["weight"]["shape"], "stored_dtype": tensors["weight"]["dtype"],
             "source_bytes": bytes_before, "stored_bytes": bytes_after, "tensors": tensors,
         }
-        if source_kind in ("Linear", "Embedding") and shape[-1] % _GROUP_SIZE == 0:
+        if source_kind in ("Linear", "Embedding") and shape[-1] % _GROUP_SIZE == 0 and name not in keep_float:
             quantized_class = nn.QuantizedEmbedding if source_kind == "Embedding" else nn.QuantizedLinear
             cols = shape[-1]
             packed_shape = (*shape[:-1], cols * bits // 32)
@@ -202,8 +206,9 @@ def _coverage(model, source_layout, bits):
         else:
             if row["class"] != source_kind or tensors != original:
                 raise ValueError(f"excluded weights changed shape or dtype: {name}")
-            row.update(mode="float", exclusion=("non_group_divisible" if source_kind in ("Linear", "Embedding")
-                                                else "not_quantizable"))
+            row.update(mode="float", exclusion="requested_float" if name in keep_float else (
+                "non_group_divisible" if source_kind in ("Linear", "Embedding") else "not_quantizable"
+            ))
         modules[name] = row
         source_bytes += bytes_before
         stored_bytes += bytes_after
@@ -288,7 +293,7 @@ def _publish(stage, output, files, budget):
         raise
 
 
-def convert_base(source, output, *, bits, budget, emit):
+def convert_base(source, output, *, bits, budget, emit, keep_float=()):
     """Publish and return a checksummed conversion report; the caller owns admission."""
     if type(bits) is not int or bits not in (4, 8):
         raise ValueError("affine conversion requires bits=4 or bits=8")
@@ -338,6 +343,14 @@ def convert_base(source, output, *, bits, budget, emit):
         budget.check()
         original = load_backend(stage)
         source_layout = _float_layout(original, stage, weight_map)
+        if not isinstance(keep_float, (tuple, list)) or any(type(name) is not str for name in keep_float):
+            raise ValueError("float exceptions must name exact module paths")
+        requested = frozenset(keep_float)
+        eligible = {name for name, (kind, tensors) in source_layout.items()
+                    if kind in ("Linear", "Embedding") and tensors["weight"]["shape"][-1] % _GROUP_SIZE == 0}
+        if len(requested) != len(keep_float) or not requested <= eligible or not eligible - requested:
+            raise ValueError("float exceptions must be unique eligible module paths and leave quantized weights; "
+                             "keep tied logits float by preserving model.embed_tokens")
         tokenizer_probe = _tokenizer_probe(original.tokenizer)
         args = original.model.args
         width, vocab, tied = original.width, args.vocab_size, args.tie_word_embeddings
@@ -346,7 +359,9 @@ def convert_base(source, output, *, bits, budget, emit):
             # mlx-lm decoder actually used so standalone reload needs no overrides.
             config.update(rope_theta=args.rope_theta, rope_scaling=args.rope_scaling)
         budget.check()
-        model, config = quantize_model(original.model, config, group_size=_GROUP_SIZE, bits=bits, mode="affine")
+        predicate = (lambda path, _: path not in requested) if requested else None
+        model, config = quantize_model(original.model, config, group_size=_GROUP_SIZE, bits=bits,
+                                       mode="affine", quant_predicate=predicate)
         del original
         for filename in shards:
             (stage / filename).unlink()
@@ -362,7 +377,7 @@ def convert_base(source, output, *, bits, budget, emit):
             raise ValueError("logical model width, vocabulary or tied/untied projection changed")
         if _tokenizer_probe(reloaded.tokenizer) != tokenizer_probe:
             raise ValueError("tokenizer behavior changed during conversion")
-        modules, coverage = _coverage(reloaded.model, source_layout, bits)
+        modules, coverage = _coverage(reloaded.model, source_layout, bits, requested)
         smoke = _smoke(reloaded, tokenizer_probe, budget)
         del reloaded
         peak = mx.get_peak_memory()
@@ -383,6 +398,7 @@ def convert_base(source, output, *, bits, budget, emit):
             "source_files": source_files, "source_sha256": identity(source_files),
             "files": files, "tokenizer_sha256": identity({"files": tokenizer_files, "eos_ids": tokenizer_probe["eos_ids"]}),
             "source_tensor_bytes": source_tensor_bytes, "peak_mlx_bytes": peak,
+            "float_exceptions": sorted(requested),
             "converter_sha256": sha256(__file__), "versions": {
                 package: version(package)
                 for package in ("mlx", "mlx-lm", "safetensors", "transformers", "tokenizers")

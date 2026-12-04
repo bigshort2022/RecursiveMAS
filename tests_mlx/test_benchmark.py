@@ -1,13 +1,158 @@
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from recursive_mas.contracts import identity
 from recursive_mlx.admission import accelerator_lease
-from recursive_mlx.bundle import sha256, validate_bundle
+from recursive_mlx.benchmark.protocol import load_protocol
+from recursive_mlx.bundle import manifest_v2, sha256, validate_bundle
 from recursive_mlx.resources import admit
+
+MEMORY = 256 * 1024**2
+RESERVE = 4 * 1024**3
+
+
+def _cli(case, *args, code=0):
+    result = subprocess.run([sys.executable, "-B", "-m", "recursive_mlx", *map(str, args)],
+                            timeout=18, capture_output=True, text=True)
+    case.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+    return json.loads(result.stdout)
+
+
+def _arm(bundle, **options):
+    return {"bundle": str(bundle), "bundle_id": validate_bundle(bundle)[2],
+            "cache": "ordinary", "compile_selection": False, "chunk_size": None,
+            "solver_only": False, **options}
+
+
+def _protocol(source, path, **comparison):
+    row = {
+        "schema": 2, "input": str(source), "input_sha256": sha256(source),
+        "chat_date": "26 Jul 2024", "task": "math", "synthetic": True, "seed": 7,
+        "warmups": ["warmup"], "warm_blocks": [["test"]], "cold_prompts": ["test"],
+        "limits": {"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
+                   "max_samples": 1000, "timeout_s": 120},
+        "memory_budget_bytes": MEMORY, "reserve_bytes": RESERVE, **comparison,
+    }
+    path.write_text(json.dumps(row))
+    return row
+
+
+def _benchmark(case, protocol, output, *extra, code=0):
+    return _cli(case, "benchmark", "--protocol", protocol, "--output", output,
+                "--allow-unqualified", "--memory-budget-bytes", MEMORY, "--max-context", 256,
+                "--max-tokens", 2, "--latent-steps", 2, "--rounds", 2, *extra, code=code)
+
+
+def _inputs(root):
+    source = root / "input.json"
+    source.write_text('[{"id":"warmup","question":"1+1?"},{"id":"test","question":"2+2?"}]')
+    gold = root / "gold.json"
+    gold.write_text('{"test":"4"}')
+    return source, gold
+
+
+def _seal(root, data):
+    path = root / "bundle.json"
+    data["files"] = {p.relative_to(root).as_posix(): sha256(p)
+                     for p in sorted(root.rglob("*")) if p.is_file() and p != path}
+    path.write_text(json.dumps(manifest_v2(data, root)))
+    return path
+
+
+def _train_adapted_bundle(case, baseline_root, root):
+    from test_qlora import _row, _write_jsonl
+
+    resources = ["--memory-budget-bytes", MEMORY, "--timeout-s", 15]
+    dataset = root / "role.jsonl"
+    _write_jsonl(dataset, [_row(i) for i in range(8)])
+    config = root / "train.json"
+    config.write_text(json.dumps({
+        "role": "planner", "model_dir": str(baseline_root / "planner"), "dataset": str(dataset),
+        "microsteps": 2, "checkpoint_every": 1, "max_length": 128, "rank": 2,
+    }))
+    trained = root / "trained-role"
+    _cli(case, "train-role", "--config", config, "--output", trained, *resources)
+    adapted = root / "adapted"
+    shutil.copytree(baseline_root, adapted)
+    shutil.copytree(trained / "adapter", adapted / "planner-adapter")
+    data = json.loads((adapted / "bundle.json").read_text())
+    data["roles"]["planner"]["adapter"] = "planner-adapter"
+    data["link_origin"] = "training_seed"
+    return _train_bundle_links(case, adapted, data, root)
+
+
+def _train_bundle_links(case, adapted, data, root, *, prefix=""):
+    root.mkdir(exist_ok=True)
+    config = root / "train-links.json"
+    resources = ["--memory-budget-bytes", MEMORY, "--timeout-s", 15]
+    seed = _seal(adapted, data)
+    inner_input = root / "inner.jsonl"
+    inner_input.write_text('{"input_ids":[1,2,3,4],"latent_mask":[0,0,1,1]}\n')
+    markers = {}
+    for role, row in data["roles"].items():
+        config.write_text(json.dumps({
+            "bundle": str(seed), "dataset": str(inner_input), "role": role,
+            "updates": 1, "max_length": 32,
+        }))
+        training = root / f"train-{role}"
+        _cli(case, "train-inner", "--config", config, "--output", training, *resources)
+        row["inner"] = f"{prefix}trained-{role}/inner_{role}.safetensors"
+        markers[f"inner_{role}"] = f"{prefix}trained-{role}/link_manifest.json"
+    for role in data["roles"]:
+        shutil.copytree(root / f"train-{role}" / "links", adapted / f"{prefix}trained-{role}")
+    _seal(adapted, data)
+    slots = {"input_ids": [1, 2, 3, 4], "slot_index": 2, "assistant_start": 3}
+    outer_input = root / "outer.jsonl"
+    outer_input.write_text(json.dumps({"stages": {
+        "planner": {"input_ids": [1, 2, 3], "assistant_start": 2}, "refiner": slots,
+        "solver": slots, "feedback_planner": slots,
+    }}) + "\n")
+    config.write_text(json.dumps({
+        "bundle": str(seed), "dataset": str(outer_input), "updates": 1, "max_length": 32,
+        "rounds": 2, "max_latent_tokens": 1,
+    }))
+    outer = root / "trained-outer"
+    _cli(case, "train-outer", "--config", config, "--output", outer, *resources)
+    shutil.copytree(outer / "links", adapted / f"{prefix}trained-outer")
+    for edge in data["outer"]:
+        data["outer"][edge] = f"{prefix}trained-outer/{edge}.safetensors"
+        markers[edge] = f"{prefix}trained-outer/link_manifest.json"
+    data.update(link_origin="trained", training_provenance=markers)
+    return _seal(adapted, data)
+
+
+class FrozenProtocolTests(unittest.TestCase):
+    def test_rejects_mixed_and_unavailable_axes_before_model_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, _ = _inputs(root)
+            protocol = root / "protocol.json"
+            baseline = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
+                        "compile_selection": False, "chunk_size": None, "solver_only": False}
+            candidate = {**baseline, "bundle": "packed.json", "bundle_id": "b" * 64}
+            for axis, rejected, message in (
+                ("affine", {**candidate, "cache": "uncached"}, "exactly one comparison axis"),
+                ("kv", candidate, "exactly one comparison axis"),
+                ("kv", {**baseline, "cache": "kv4", "chunk_size": 1}, "exactly one comparison axis"),
+                ("compile", {**baseline, "compile_selection": 1}, "boolean"),
+                ("pytorch", candidate, "matched PyTorch"),
+                ("fused", {**candidate, "cache": "uncached"}, "exactly one comparison axis"),
+            ):
+                with self.subTest(axis=axis, candidate=rejected):
+                    _protocol(source, protocol, comparison=axis, arms={"baseline": baseline, "candidate": rejected})
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_protocol(protocol)
+            row = _protocol(source, protocol, comparison="affine",
+                            arms={"baseline": baseline, "candidate": candidate})
+            loaded = load_protocol(protocol)
+            self.assertEqual(loaded.id, identity(row))
+            with self.assertRaises(TypeError):
+                loaded.arms["candidate"] = loaded.arms["baseline"]
 
 
 class BenchmarkIntegrationTests(unittest.TestCase):
@@ -79,3 +224,258 @@ class BenchmarkIntegrationTests(unittest.TestCase):
             result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
                          "--output", root / "bad-score.json", code=1)
             self.assertIn("matching completed operation", result["error"]["message"])
+
+    def test_same_bundle_axes_execute_independently_and_reject_forged_receipts(self):
+        from test_runner import make_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            models.mkdir()
+            with accelerator_lease():
+                admit(MEMORY, RESERVE)
+                manifest = make_bundle(models)
+            source, gold = _inputs(root)
+            protocol = root / "protocol.json"
+            baseline = _arm(manifest)
+            for axis, candidate in (
+                ("kv", {"cache": "decode"}),
+                ("compile", {"compile_selection": True}),
+                ("chunk", {"chunk_size": 1}),
+                ("single_solver", {"solver_only": True}),
+            ):
+                with self.subTest(axis=axis):
+                    reports = root / axis
+                    reports.mkdir()
+                    _protocol(source, protocol, comparison=axis,
+                              arms={"baseline": baseline, "candidate": {**baseline, **candidate}})
+                    _benchmark(self, protocol, reports / "warm")
+                    if axis == "compile":
+                        for arm in ("baseline", "candidate"):
+                            _benchmark(self, protocol, reports / f"cold-0-{arm}", "--cold-trial", f"0:{arm}")
+                    trials = json.loads((reports / "warm" / "trials.json").read_text())
+                    self.assertEqual(trials["residency"]["resident_bundle_count"], 1)
+                    score = root / f"{axis}.json"
+                    result = _cli(self, "qualify", "--protocol", protocol, "--reports", reports,
+                                  "--gold", gold, "--output", score)
+                    self.assertEqual(result["qualification"], "synthetic_only")
+                    evidence = json.loads(score.read_text())
+                    self.assertEqual(evidence["comparison"]["axis"], axis)
+                    if axis == "compile":
+                        self.assertEqual(evidence["timing"]["cold_pairs"], 1)
+                        self.assertEqual(evidence["observations"]["warm_operation"]["operation"]["phase"], "warm")
+                        self.assertEqual(len(evidence["observations"]["cold_operations"]), 2)
+                        self.assertEqual(evidence["parity_failures"], [])
+                        observed = [r for r in evidence["samples"] if r["arm"] == "candidate"][0]["dispatch"]
+                        self.assertGreater(observed["calls"]["selection_wait_wall"], 0)
+                        self.assertIsNone(observed["device_event_seconds"])
+                        self.assertGreater(observed["selection_signatures"][0]["first_completed_call_wall_s"], 0)
+                    if axis == "chunk":
+                        self.assertEqual(evidence["parity_failures"], [])
+                        self.assertEqual(evidence["observations"]["candidate_warm_prompts_with_split_prefill"], 1)
+                    if axis == "kv":
+                        self.assertEqual(evidence["parity_failures"], [])
+                        work = {row["arm"]: row["work"] for row in evidence["samples"]}
+                        self.assertGreater(work["candidate"]["planner"]["decoder_positions"],
+                                           work["baseline"]["planner"]["decoder_positions"])
+                        self.assertEqual(work["candidate"]["solver"]["decoder_positions"],
+                                         work["baseline"]["solver"]["decoder_positions"])
+                    if axis == "single_solver":
+                        self.assertEqual(evidence["comparison"]["gate"], "task_quality")
+                        self.assertFalse(evidence["comparison"]["equal_work"])
+                        warm = next(t for t in trials["trials"] if t["arm"] == "candidate" and t["block"] == 0)
+                        path = reports / "warm" / f"sample-{identity(warm['id'])}.json"
+                        receipt = json.loads(path.read_text())
+                        stages = receipt["result"]["stages"]
+                        self.assertEqual(stages[0]["role"], "solver")
+                        self.assertTrue(all(s["role"] in {"solver", "solver_answer_retry"} for s in stages))
+                        self.assertEqual(warm["completed_output_tokens"], sum(s["output_tokens"] for s in stages))
+                        self.assertEqual(warm["final_output_tokens"],
+                                         sum(len(receipt["result"][k]) for k in ("token_ids", "retry_token_ids")))
+                        # Change the claimed mode and recompute the ordinary receipt hash.
+                        receipt["result"]["solver_only"] = False
+                        receipt["result_hash"] = identity(receipt["result"])
+                        path.write_text(json.dumps(receipt))
+                        error = _cli(self, "qualify", "--protocol", protocol, "--reports", reports,
+                                     "--gold", gold, "--output", root / "bad.json", code=1)
+                        self.assertIn("executed arm", error["error"]["message"])
+
+    def test_cross_bundle_cli_attribution_requires_matching_sources_and_distinct_gates(self):
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+
+        from recursive_mlx.links import InnerLink, OuterLink
+        from test_quantization import admitted_cpu, make_base
+        from test_runner import make_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, gold = _inputs(root)
+            baseline_root, packed_root = root / "float", root / "packed"
+            baseline_root.mkdir()
+            with admitted_cpu():
+                mx.random.seed(11)
+                base_manifest = make_bundle(baseline_root)
+                data = json.loads(base_manifest.read_text())
+                shutil.rmtree(baseline_root / "planner")
+                make_base(baseline_root / "planner", tied=True)
+                for name, link in {
+                    "planner.safetensors": InnerLink(64),
+                    "outer_12.safetensors": OuterLink(64, 8),
+                    "outer_31.safetensors": OuterLink(8, 64),
+                }.items():
+                    mx.save_safetensors(str(baseline_root / name), dict(tree_flatten(link.parameters())))
+            _seal(baseline_root, data)
+            shutil.copytree(baseline_root, packed_root, ignore=shutil.ignore_patterns("planner"))
+            _cli(self, "quantize-base", "--source", baseline_root / "planner", "--output",
+                 packed_root / "planner", "--bits", 4, "--memory-budget-bytes", MEMORY)
+            packed_manifest = _seal(packed_root, data)
+            protocol = root / "protocol.json"
+            reports = root / "affine"
+            reports.mkdir()
+            raw = _protocol(source, protocol, comparison="affine",
+                            arms={"baseline": _arm(base_manifest), "candidate": _arm(packed_manifest)})
+            _benchmark(self, protocol, reports / "warm")
+            _benchmark(self, protocol, reports / "cold-0-candidate", "--cold-trial", "0:candidate")
+            self.assertEqual(
+                json.loads((reports / "cold-0-candidate" / "trials.json").read_text())["residency"]["resident_bundle_count"],
+                1,
+            )
+            score = root / "affine.json"
+            _cli(self, "qualify", "--protocol", protocol, "--reports", reports, "--gold", gold, "--output", score)
+            evidence = json.loads(score.read_text())
+            comparison = evidence["comparison"]
+            self.assertEqual(comparison["gate"], "task_quality")
+            self.assertEqual(comparison["roles"]["planner"]["delta"], "affine")
+            self.assertEqual(comparison["roles"]["critic"]["delta"], "unchanged")
+            self.assertFalse(comparison["links"]["outer_12"]["weights_changed"])
+            self.assertTrue(comparison["links"]["outer_12"]["endpoints_changed"])
+            self.assertEqual(evidence["timing"]["incomplete_cold_pairs"], 1)
+            warm_report = reports / "warm" / "trials.json"
+            warm = json.loads(warm_report.read_text())
+            self.assertEqual(warm["residency"]["resident_bundle_count"], 2)
+            self.assertEqual(warm["residency"]["admitted_floor_bytes"],
+                             sum(warm["residency"]["bundle_floors_bytes"].values()))
+            warm["comparison"]["roles"]["planner"]["delta"] = "unchanged"
+            warm_report.write_text(json.dumps(warm))
+            error = _cli(self, "qualify", "--protocol", protocol, "--reports", reports, "--gold", gold,
+                         "--output", root / "wrong-attribution.json", code=1)
+            self.assertIn("attribution", error["error"]["message"])
+
+            # Each declared reservation fits separately; the pair must be refused before load.
+            large = {}
+            for name, artifact in (("baseline", base_manifest), ("candidate", packed_manifest)):
+                directory = root / f"large-{name}"
+                shutil.copytree(artifact.parent, directory)
+                declared = json.loads(artifact.read_text())
+                declared["estimated_peak_bytes"] = 160 * 1024**2
+                large[name] = _arm(_seal(directory, declared))
+            _protocol(source, protocol, comparison="affine", arms=large)
+            denied = _benchmark(self, protocol, root / "too-large", code=1)
+            self.assertIn("resident bundles", denied["error"]["message"])
+            self.assertFalse((root / "too-large").exists())
+
+            # Alter only the claimed converter source, then seal a new valid manifest.
+            spoof = root / "spoof"
+            shutil.copytree(packed_root, spoof)
+            conversion = spoof / "planner" / "conversion.json"
+            wrong = json.loads(conversion.read_text())
+            wrong["source_files"]["model.safetensors"] = "f" * 64
+            wrong["source_sha256"] = identity(wrong["source_files"])
+            conversion.write_text(json.dumps(wrong))
+            raw["arms"]["candidate"] = _arm(_seal(spoof, data))
+            protocol.write_text(json.dumps(raw))
+            error = _benchmark(self, protocol, root / "wrong-source", code=1)
+            self.assertIn("conversion source", error["error"]["message"])
+
+            adapted = _train_adapted_bundle(self, packed_root, root)
+            reports = root / "lora"
+            reports.mkdir()
+            _protocol(source, protocol, comparison="lora",
+                      arms={"baseline": _arm(packed_manifest), "candidate": _arm(adapted)})
+            _benchmark(self, protocol, reports / "warm")
+            score = root / "lora.json"
+            _cli(self, "qualify", "--protocol", protocol, "--reports", reports, "--gold", gold, "--output", score)
+            comparison = json.loads(score.read_text())["comparison"]
+            self.assertEqual(comparison["gate"], "held_out_and_downstream_links")
+            self.assertEqual(comparison["roles"]["planner"]["delta"], "lora_enabled")
+            self.assertEqual(comparison["roles"]["planner"]["baseline"]["weight_policy"], "affine4-g64")
+            self.assertTrue(comparison["roles"]["planner"]["candidate"]["adapter_sha256"])
+            self.assertTrue(comparison["links"]["outer_12"]["endpoints_changed"])
+            self.assertTrue(comparison["links"]["outer_12"]["candidate"]["training_marker_sha256"])
+            self.assertEqual(comparison["attribution"], "lora_and_retrained_links")
+
+            # Fuse exactly the fitted planner, then retrain and bind all its
+            # downstream endpoints before permitting the independent comparison.
+            fused_root = root / "fused-artifacts"
+            shutil.copytree(adapted.parent, fused_root)
+            shutil.rmtree(fused_root / "planner")
+            fusion = _cli(self, "fuse-role", "--base", adapted.parent / "planner", "--adapter",
+                          adapted.parent / "planner-adapter", "--output", fused_root / "planner",
+                          "--bits", 8, "--memory-budget-bytes", MEMORY)
+            self.assertEqual(fusion["quantization"]["bits"], 8)
+            fused_data = json.loads(adapted.read_text())
+            for key in ("adapter", "adapter_base_sha256"):
+                del fused_data["roles"]["planner"][key]
+            fused_data["link_origin"] = "training_seed"
+            fused = _train_bundle_links(self, fused_root, fused_data, root / "fused-training", prefix="post-fusion-")
+            reports = root / "fused-campaign"
+            reports.mkdir()
+            _protocol(source, protocol, comparison="fused",
+                      arms={"baseline": _arm(adapted), "candidate": _arm(fused)})
+            _benchmark(self, protocol, reports / "warm")
+            score = root / "fused.json"
+            _cli(self, "qualify", "--protocol", protocol, "--reports", reports, "--gold", gold, "--output", score)
+            comparison = json.loads(score.read_text())["comparison"]
+            self.assertEqual(comparison["roles"]["planner"]["delta"], "requantized")
+            self.assertEqual(comparison["attribution"], "fusion_and_retrained_links")
+            self.assertFalse(comparison["equal_work"])
+
+    def test_packed_kv_cli_records_observed_storage_not_weight_quantization(self):
+        import dataclasses
+
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+
+        from recursive_mlx.backend import tiny_backend
+        from recursive_mlx.links import InnerLink, OuterLink
+        from test_quantization import admitted_cpu
+        from test_runner import make_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            models.mkdir()
+            with admitted_cpu():
+                mx.random.seed(17)
+                manifest = make_bundle(models)
+                data = json.loads(manifest.read_text())
+                for role, family in (("planner", "qwen3"), ("critic", "llama"), ("solver", "qwen2")):
+                    backend = tiny_backend(family, 128)
+                    folder = models / data["roles"][role]["model"]
+                    (folder / "config.json").write_text(json.dumps(dataclasses.asdict(backend.model.args)))
+                    mx.save_safetensors(str(folder / "model.safetensors"), dict(tree_flatten(backend.model.parameters())))
+                    mx.save_safetensors(str(models / f"{role}.safetensors"),
+                                        dict(tree_flatten(InnerLink(128).parameters())))
+                for file in data["outer"].values():
+                    mx.save_safetensors(str(models / file), dict(tree_flatten(OuterLink(128, 128).parameters())))
+            _seal(models, data)
+            source, gold = _inputs(root)
+            protocol = root / "protocol.json"
+            baseline = _arm(manifest, chunk_size=128)
+            reports = root / "kv4"
+            reports.mkdir()
+            _protocol(source, protocol, comparison="kv",
+                      arms={"baseline": baseline, "candidate": {**baseline, "cache": "kv4"}})
+            _benchmark(self, protocol, reports / "warm")
+            score = root / "score.json"
+            _cli(self, "qualify", "--protocol", protocol, "--reports", reports, "--gold", gold, "--output", score)
+            evidence = json.loads(score.read_text())
+            self.assertEqual(evidence["comparison"]["gate"], "task_quality")
+            self.assertEqual(evidence["comparison"]["roles"]["planner"]["candidate"]["weight_policy"], "float")
+            work = {row["arm"]: row["work"]["planner"] for row in evidence["samples"]}
+            self.assertLess(work["candidate"]["peak_stage_cache_bytes"], work["baseline"]["peak_stage_cache_bytes"])
+            trials = json.loads((reports / "warm" / "trials.json").read_text())["trials"]
+            trial = next(row for row in trials if row["arm"] == "candidate")
+            sample = json.loads((reports / "warm" / f"sample-{identity(trial['id'])}.json").read_text())
+            self.assertEqual({stage["kv_bits"] for stage in sample["result"]["stages"]}, {4})
