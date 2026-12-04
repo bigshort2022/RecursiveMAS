@@ -78,6 +78,19 @@ class WorkerProfiles(unittest.TestCase):
             self.assertEqual([x['token_ids'] for x in oracle], [x['token_ids'] for x in rows])
             self.assertEqual([x['retry_token_ids'] for x in oracle], [x['retry_token_ids'] for x in rows])
             self.assertTrue(all(x['batch_size'] == 2 for x in rows))
+            # Scalar receipts are the per-lane schema oracle: same stages, logical work and token counts.
+            for scalar, lane in zip(oracle, rows, strict=True):
+                self.assertEqual([(s['role'], s['round']) for s in scalar['stages']],
+                                 [(s['role'], s['round']) for s in lane['stages']])
+                for want, got in zip(scalar['stages'], lane['stages']):
+                    self.assertLessEqual(set(want), set(got), want['role'])
+                    for key in ('consumed_positions', 'output_tokens', 'answer_retry', 'kv_bits', 'prefix_hit'):
+                        self.assertEqual(want.get(key), got.get(key), (want['role'], key))
+                solver = [s for s in lane['stages'] if s['role'] == 'solver']
+                retried = [s for s in lane['stages'] if s['role'] == 'solver_answer_retry']
+                self.assertEqual(sum(s['output_tokens'] for s in solver), len(lane['token_ids']))
+                self.assertEqual(sum(s['output_tokens'] for s in retried), len(lane['retry_token_ids']))
+                self.assertEqual(bool(retried), lane['answer_retry'])
             packed = root / 'packed'
             self.infer(manifest, source, packed, '--cache', 'kv4', '--prefill-chunk-size', 16)
             compact = self.records(packed, ('a',))[0]

@@ -137,27 +137,36 @@ def _estimate_bytes(cfg, data, root, endpoints, *, inner, budget):
 
 
 class _Sampler:
-    def __init__(self, size, generator):
-        self.size, self.generator = size, generator
+    """Reference ``DataLoader(shuffle=True, drop_last=True)``: full batches, remainder dropped each epoch."""
+
+    def __init__(self, size, batch_size, generator):
+        if size < batch_size:
+            raise ValueError("link training dataset is smaller than one batch; the reference drop_last loader is empty")
+        self.size, self.batch_size, self.generator = size, batch_size, generator
+        self.end = size // batch_size * batch_size
         self.epoch = self.cursor = 0
         self.permutation = ()
 
-    def take(self, batch_size):
-        if self.cursor == len(self.permutation):
+    @property
+    def epoch_finished(self):
+        return self.cursor == self.end
+
+    def take(self):
+        if not self.permutation or self.epoch_finished:
             self.epoch += bool(self.permutation)
             self.permutation = tuple(map(int, self.generator.permutation(self.size)))
             self.cursor = 0
         start = self.cursor
-        self.cursor = min(start + batch_size, self.size)
+        self.cursor = start + self.batch_size
         return self.permutation[start:self.cursor]
 
     def restore(self, progress, cfg):
-        window = cfg.batch_size * cfg.accumulation_steps
+        window = self.batch_size * cfg.accumulation_steps
         cursor = progress.sampler_cursor
         completed_in_epoch = (cursor + window - 1) // window
-        updates_per_epoch = (self.size + window - 1) // window
+        updates_per_epoch = (self.end + window - 1) // window
         if (len(progress.sampler_permutation) != self.size or not cursor
-                or cursor != min(completed_in_epoch * window, self.size)
+                or cursor != min(completed_in_epoch * window, self.end)
                 or progress.update != progress.sampler_epoch * updates_per_epoch + completed_in_epoch):
             raise ValueError("link checkpoint sampler does not match the configured update boundary")
         self.epoch, self.cursor, self.permutation = progress.sampler_epoch, cursor, progress.sampler_permutation
@@ -270,7 +279,7 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
     random.seed(cfg.seed)
     np.random.seed(cfg.seed)
     mx.random.seed(cfg.seed)
-    sampler = _Sampler(len(rows), np.random.default_rng(cfg.seed))
+    sampler = _Sampler(len(rows), cfg.batch_size, np.random.default_rng(cfg.seed))
     history, moments = [], {}
     completed = 0
     if cfg.resume is not None:
@@ -303,7 +312,7 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
 
         for _ in range(cfg.accumulation_steps):
             _check_peak(mx, budget)
-            batch = [rows[i] for i in sampler.take(cfg.batch_size)]
+            batch = [rows[i] for i in sampler.take()]
             microbatches += 1
             examples += len(batch)
             if is_inner:
@@ -317,7 +326,7 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
                     else:
                         supervised += row.solver.supervised_tokens * cfg.rounds
                         accumulate(row.example(models), 1)
-            if sampler.cursor == sampler.size:
+            if sampler.epoch_finished:
                 break  # The reference synchronizes its short last accumulation window.
 
         lr = learning_rate_at(cfg.learning_rate, update - 1, schedule=cfg.schedule,

@@ -23,13 +23,14 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
         return [prompt_embeds(backend, role, q, slot, chat_date=chat_date)
                 for q, slot in zip(questions, incoming, strict=True)]
 
-    def record(label, number, observations, start, **metadata):
+    def record(label, number, observations, start, lanes=None, **metadata):
         for lane, work in enumerate(observations['rows']):
             event = {'type': 'stage_completed', 'role': label, 'round': number,
                      'elapsed_s': time.monotonic() - start,
                      # Shared physical cache is charged once per stage, not once per row.
                      'cache_bytes': observations['cache_bytes'] if lane == 0 else 0,
-                     'batch_lane': lane, **work, **metadata}
+                     'prefix_hit': False, 'kv_bits': None,
+                     'batch_lane': lane, **work, **metadata, **(lanes[lane] if lanes else {})}
             stages[lane].append(event)
             emit(lane, event)
 
@@ -62,13 +63,16 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
     backend = roles['solver']
     eos = _eos_token_id(backend.tokenizer)
     start = time.monotonic()
+    decoded = {}
     tokens = greedy_batch(backend, prompts('solver', refined), budget.limits.max_tokens, eos, budget,
-                          chunk_size=chunk_size, observe=lambda stats: record('solver', number, stats, start))
+                          chunk_size=chunk_size, observe=decoded.update)
+    texts = [backend.tokenizer.decode(ids, skip_special_tokens=True).strip() for ids in tokens]
+    retries = [needs_answer_retry(text, task) for text in texts]
+    record('solver', number, decoded, start,
+           lanes=[{'output_tokens': len(ids), 'answer_retry': retry} for ids, retry in zip(tokens, retries)])
     results = []
-    for lane, ids in enumerate(tokens):
+    for lane, (ids, text, retry) in enumerate(zip(tokens, texts, retries)):
         budget.check()
-        text = backend.tokenizer.decode(ids, skip_special_tokens=True).strip()
-        retry = needs_answer_retry(text, task)
         retry_tokens = []
         if retry:
             before = time.monotonic()

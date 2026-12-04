@@ -140,6 +140,28 @@ def _role_work(result):
     return roles
 
 
+def _scorer(task):
+    return metrics.score_math if task == "math" else metrics.score_choice
+
+
+def load_gold(gold_path, protocol):
+    """Read gold for every quality prompt; refuse answers the task's strict scorer cannot parse."""
+    gold = _read_json(Path(gold_path))
+    if not isinstance(gold, dict) or any(not isinstance(v, str) for v in gold.values()):
+        raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
+    scorer = _scorer(protocol.task)
+    invalid = {}
+    for sample in dict.fromkeys(x for block in protocol.warm_blocks for x in block):
+        status = scorer(None, gold[sample]).gold_status if sample in gold else "missing"
+        if status != "ok":
+            invalid[sample] = status
+    if invalid:
+        shown = ", ".join(f"{sample!r}: {status}" for sample, status in list(invalid.items())[:10])
+        raise ValueError(f"gold is not scoreable by the strict {protocol.task} scorer for {len(invalid)} "
+                         f"quality prompt(s) ({shown}); correct the frozen gold before running or scoring")
+    return gold
+
+
 def evaluate(protocol_path, reports, gold_path, output):
     protocol = load_protocol(protocol_path)
     reports, gold_path, output = Path(reports).resolve(), Path(gold_path).resolve(), Path(output)
@@ -150,9 +172,7 @@ def evaluate(protocol_path, reports, gold_path, output):
                 destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values()
             ))):
         raise ValueError("evaluation destination must be separate from inputs")
-    gold = _read_json(gold_path)
-    if not isinstance(gold, dict) or any(not isinstance(v, str) for v in gold.values()):
-        raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
+    gold = load_gold(gold_path, protocol)
     samples, bundles, comparison = None, None, None
     if protocol.schema == 2:
         samples = {row["id"]: row for row in read_samples(protocol.input, Budget(protocol.limits))}
@@ -164,7 +184,7 @@ def evaluate(protocol_path, reports, gold_path, output):
     observed, warm_summary = _read_arm(reports / "warm", protocol, "warm", **validation)
     runtime_anchor = warm_summary
     has_warm_timing = protocol.schema == 1 or (warm_summary is not None and warm_summary["operation"] is not None)
-    evaluator = metrics.score_math if protocol.task == "math" else metrics.score_choice
+    evaluator = _scorer(protocol.task)
     observations, baseline, candidate, blocks, parity_failures = [], {}, {}, [], []
     token_differences, cold_parity_failures = [], []
     split_trials = 0
@@ -175,14 +195,14 @@ def evaluate(protocol_path, reports, gold_path, output):
             for arm, decisions in (("baseline", baseline), ("candidate", candidate)):
                 match = observed.get(f"warm:{block}:{pos}:{arm}")
                 result = match[1] if match else None
-                parsed = evaluator(result.get("text") or "", gold[sample]) if result and sample in gold else None
-                verdict = parsed.correct if parsed and parsed.gold_status == "ok" else None
+                parsed = evaluator(result.get("text") or "", gold[sample]) if result else None
+                verdict = parsed.correct if parsed else None
                 decisions[sample] = verdict
                 pair.append(match[0]["resident_seconds"] if match and has_warm_timing else None)
                 answers.append(result)
                 row = {"sample_id": sample, "arm": arm, "correct": verdict,
                        "prediction_status": parsed.prediction_status if parsed else "missing",
-                       "gold_status": parsed.gold_status if parsed else "missing"}
+                       "gold_status": "ok"}
                 if protocol.schema == 2 and result:
                     row.update(arm_id=result["arm_id"], bundle_id=result["bundle_id"], work=_role_work(result),
                                final_output_tokens=match[0]["final_output_tokens"],

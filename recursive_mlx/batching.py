@@ -58,6 +58,7 @@ class BatchStage:
         self._active = []
         self._consumed = []
         self._positions = []
+        self._prefill_chunks = 0
         self._peak_cache_bytes = 0
 
     def _prompt_lengths(self, prompts):
@@ -124,6 +125,7 @@ class BatchStage:
             stop = min(start + chunk, width)
             piece = embeds if chunk >= width else embeds[:, start:stop, :]
             last = self._consume(piece, caches)
+            self._prefill_chunks += 1
             if stop < width:
                 mx.eval(last, *(value for cache in caches for value in cache.state))
         self._caches = caches
@@ -164,7 +166,8 @@ class BatchStage:
         not allocator peak memory; transient arrays and masks are not included.
         """
         return {
-            "rows": [{"consumed_positions": logical, "decoder_positions": physical}
+            "rows": [{"consumed_positions": logical, "decoder_positions": physical,
+                      "prefill_chunks": self._prefill_chunks}
                      for logical, physical in zip(self._consumed, self._positions)],
             "cache_bytes": self._peak_cache_bytes,
         }

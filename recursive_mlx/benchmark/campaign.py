@@ -8,6 +8,7 @@ from pathlib import Path
 
 from recursive_mlx.results import private_directory
 
+from .evaluate import load_gold
 from .protocol import load_protocol
 
 
@@ -28,6 +29,10 @@ def main(argv=None):
     if not args.fixture and (len(protocol.warmups) < 2 or len(protocol.warm_blocks) < 5
                              or sum(map(len, protocol.warm_blocks)) < 100 or len(protocol.cold_prompts) < 10):
         parser.error('real campaigns require the predeclared minimum warmups, blocks, prompts and cold pairs')
+    try:
+        load_gold(args.gold, protocol)
+    except ValueError as exc:
+        parser.error(str(exc))
     destination = args.output.absolute()
     inputs = (args.protocol.resolve(), args.gold.resolve(), protocol.input,
               *(arm.bundle.parent for arm in protocol.arms.values()))

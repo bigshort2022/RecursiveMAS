@@ -84,6 +84,57 @@ class LinkDataTests(unittest.TestCase):
             prepare_outer(row, roles=roles, max_length=2, rounds=1)
 
 
+class DropLastSamplerTests(unittest.TestCase):
+    """Oracle: torch DataLoader(shuffle=True, drop_last=True) yields len == N // B full batches per epoch."""
+
+    def sampler(self, size, batch, seed=3):
+        import numpy as np
+
+        from recursive_mlx.training.train_links import _Sampler
+
+        return _Sampler(size, batch, np.random.default_rng(seed))
+
+    def test_each_epoch_yields_only_full_disjoint_batches(self):
+        for size, batch, per_epoch in ((5, 2, 2), (5, 4, 1), (4, 2, 2), (6, 3, 2)):
+            with self.subTest(size=size, batch=batch):
+                sampler = self.sampler(size, batch)
+                for epoch in range(3):
+                    drawn = [sampler.take() for _ in range(per_epoch)]
+                    self.assertEqual(sampler.epoch, epoch)
+                    self.assertTrue(sampler.epoch_finished)
+                    self.assertEqual([len(b) for b in drawn], [batch] * per_epoch)
+                    flat = [i for b in drawn for i in b]
+                    self.assertEqual(len(set(flat)), len(flat))
+                    self.assertTrue(set(flat) <= set(range(size)))
+
+    def test_dataset_smaller_than_one_batch_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "smaller than one batch"):
+            self.sampler(3, 4)
+
+    def test_restore_mid_epoch_and_at_epoch_end_continues_identically(self):
+        from types import SimpleNamespace
+
+        # N=9, batch 2 -> 4 batches/epoch; accumulation 2 -> windows of 2 batches, 2 updates/epoch.
+        cfg = SimpleNamespace(batch_size=2, accumulation_steps=2)
+        for update in (1, 2, 3):
+            with self.subTest(update=update):
+                original = self.sampler(9, 2)
+                for _ in range(update * 2):
+                    original.take()
+                progress = SimpleNamespace(update=update, sampler_epoch=original.epoch,
+                                           sampler_cursor=original.cursor,
+                                           sampler_permutation=original.permutation)
+                resumed = self.sampler(9, 2, seed=99)
+                resumed.restore(progress, cfg)
+                resumed.generator.bit_generator.state = original.generator.bit_generator.state
+                self.assertEqual([resumed.take() for _ in range(6)], [original.take() for _ in range(6)])
+        stale = self.sampler(5, 2)
+        old_tail = SimpleNamespace(update=3, sampler_epoch=0, sampler_cursor=5,
+                                   sampler_permutation=(0, 1, 2, 3, 4))
+        with self.assertRaisesRegex(ValueError, "update boundary"):
+            stale.restore(old_tail, SimpleNamespace(batch_size=2, accumulation_steps=1))
+
+
 class LinkLifecycleTests(unittest.TestCase):
     def test_inner_exact_resume_and_outer_directed_identity(self):
         from recursive_mlx.admission import CapacityError, accelerator_lease
@@ -138,10 +189,12 @@ class LinkLifecycleTests(unittest.TestCase):
             events = []
             full = train_links("inner_train", cfg_path, root / "full", budget=_budget(), emit=events.append)
             self.assertEqual(full["updates"], 2)
-            self.assertEqual(full["examples"], 6)
-            self.assertEqual(full["supervised_tokens"], 6)
+            # Reference DataLoader(drop_last=True): 3 rows at batch 2 give one batch per epoch,
+            # and Accelerate steps on that short accumulation window at the epoch end.
+            self.assertEqual(full["examples"], 4)
+            self.assertEqual(full["supervised_tokens"], 4)
             self.assertTrue(math.isfinite(full["loss"]))
-            self.assertEqual([r["microbatches"] for r in events if r["type"] == "optimizer_update"], [2, 2])
+            self.assertEqual([r["microbatches"] for r in events if r["type"] == "optimizer_update"], [1, 1])
 
             def stop(event):
                 if event["type"] == "training_checkpoint":
@@ -183,6 +236,9 @@ class LinkLifecycleTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 train_links("inner_train", cfg_path, root / "continued", budget=_budget(), emit=lambda _: None)
             _rows(root / "train.jsonl", [{"input_ids": [2, 4, 1]}])
+            with self.assertRaisesRegex(ValueError, "smaller than one batch"):
+                train_links("inner_train", cfg_path, root / "too-small", budget=_budget(), emit=lambda _: None)
+            _rows(root / "train.jsonl", [{"input_ids": [2, 4, 1]}, {"input_ids": [3, 4, 1]}])
             with self.assertRaisesRegex(ValueError, "checkpoint run identity"):
                 train_links("inner_train", cfg_path, root / "mismatch", budget=_budget(), emit=lambda _: None)
             _rows(root / "train.jsonl", [{"question": "hello {", "plan": "hello {", "refined_plan": "hello {",

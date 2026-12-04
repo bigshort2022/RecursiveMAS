@@ -165,6 +165,44 @@ class FrozenProtocolTests(unittest.TestCase):
                 loaded.arms["candidate"] = loaded.arms["baseline"]
 
 
+    def test_unscoreable_gold_is_refused_before_a_campaign_starts(self):
+        from types import SimpleNamespace
+
+        from recursive_mlx.benchmark.evaluate import load_gold
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gold = root / "gold.json"
+            # "x=5" is an equation and "10\\%" a unit: both outside the strict math policy.
+            gold.write_text(json.dumps({"a": "4", "b": "x=5", "d": "10\\%"}))
+            frozen = SimpleNamespace(task="math", warm_blocks=(("a", "b"), ("c", "d")))
+            with self.assertRaises(ValueError) as ctx:
+                load_gold(gold, frozen)
+            message = str(ctx.exception)
+            self.assertIn("3 quality prompt(s)", message)
+            for fragment in ("'b': unsupported", "'c': missing", "'d': unsupported"):
+                self.assertIn(fragment, message)
+            gold.write_text(json.dumps({"a": "B", "b": "E"}))
+            with self.assertRaisesRegex(ValueError, "'b': unsupported"):
+                load_gold(gold, SimpleNamespace(task="choice", warm_blocks=(("a", "b"),)))
+            self.assertEqual(load_gold(gold, SimpleNamespace(task="choice", warm_blocks=(("a",),))),
+                             {"a": "B", "b": "E"})
+
+            source, _ = _inputs(root)
+            protocol = root / "protocol.json"
+            arm = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
+                   "compile_selection": False, "chunk_size": None, "solver_only": False}
+            _protocol(source, protocol, comparison="affine",
+                      arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}})
+            gold.write_text(json.dumps({"test": "x=4"}))
+            output = root / "campaign"
+            child = subprocess.run([sys.executable, "-B", "-m", "recursive_mlx.benchmark.campaign",
+                                    "--protocol", protocol, "--gold", gold, "--output", output,
+                                    "--trial-limit", "2", "--fixture"], capture_output=True, text=True, timeout=120)
+            self.assertEqual(child.returncode, 2, child.stderr)
+            self.assertIn("'test': unsupported", child.stderr)
+            self.assertFalse(output.exists())
+
     def test_published_schema_bounds_match_the_loader(self):
         schema = json.loads((Path(__file__).parents[1] / "qualification" / "protocol-v2.schema.json").read_text())
         limits = schema["properties"]["limits"]["properties"]

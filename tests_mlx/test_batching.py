@@ -65,8 +65,10 @@ class BatchTests(unittest.TestCase):
                             inputs = [mx.concatenate((row, pending[i:i + 1]), axis=1)
                                       for i, row in enumerate(inputs)]
                             actual = stage.append(pending)
+                    # Padded width 5 runs as one prefill pass, or ceil(5 / 2) = 3 chunks.
                     self.assertEqual(stage.observation()["rows"], [
-                        {"consumed_positions": length + 2, "decoder_positions": 7}
+                        {"consumed_positions": length + 2, "decoder_positions": 7,
+                         "prefill_chunks": 1 if chunk is None else 3}
                         for length in lengths
                     ])
 
@@ -95,7 +97,7 @@ class BatchTests(unittest.TestCase):
                     self.assertEqual(tokens, oracle)
                     self.assertEqual(reports[0]["rows"], [
                         {"consumed_positions": len(ids) + len(row) - 1,
-                         "decoder_positions": 5 + len(row) - 1}
+                         "decoder_positions": 5 + len(row) - 1, "prefill_chunks": 1}
                         for ids, row in zip(batch, tokens)
                     ])
                     # Two layers, K and V, three rows, 256 backing positions,
