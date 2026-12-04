@@ -102,6 +102,26 @@ class BatchTests(unittest.TestCase):
                     # one KV head of width four and float32 cache elements.
                     self.assertEqual(reports[0]["cache_bytes"], 2 * 2 * 3 * 256 * 4 * 4)
 
+    def test_row_dropped_at_first_token_keeps_attention_rows_on_scalar_path(self):
+        # Real attention: after a row emits EOS and the cache filters it out, the
+        # remaining rows must still match independent per-row greedy decoding.
+        prompts = [[0, 7, 6, 5, 2], [0, 3], [4, 9, 1]]
+        for family in FAMILIES:
+            backend = _backend(family)
+            free = [_greedy(backend, backend.embed(ids), 4, None, _budget()) for ids in prompts]
+            choices = [(row, free[row][0]) for row in range(len(prompts))
+                       if all(free[row][0] not in free[other] for other in range(len(prompts)) if other != row)]
+            self.assertTrue(choices, family)
+            for dropped, eos in choices:
+                oracle = [_greedy(backend, backend.embed(ids), 4, eos, _budget()) for ids in prompts]
+                self.assertEqual(oracle[dropped], [eos])
+                self.assertTrue(all(len(oracle[row]) == 4 for row in range(len(prompts)) if row != dropped))
+                for order in ((0, 1, 2), (2, 0, 1), (1, 2, 0)):
+                    with self.subTest(family=family, dropped=dropped, order=order):
+                        batch = [prompts[i] for i in order]
+                        self.assertEqual(greedy_batch(backend, batch, 4, eos, _budget()),
+                                         [oracle[i] for i in order])
+
     def test_empty_over_limit_and_unsupported_batches_fail(self):
         backend = _backend("qwen3")
         cases = (

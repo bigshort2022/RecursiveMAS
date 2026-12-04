@@ -9,7 +9,7 @@ import re
 from fractions import Fraction
 from typing import Optional, Tuple
 
-from recursive_mas.answers import extract_boxed_answer
+from recursive_mas.answers import _extract_choice_core, extract_boxed_answer, extract_choice_answer
 
 
 _GSM8K_KEYS = {"gsm8k", "openai/gsm8k"}
@@ -161,58 +161,6 @@ def _normalize_option_text(text: str) -> str:
     text = re.sub(r"^\s*[A-Da-d]\s*[\.\):\-]\s*", "", text)
     text = re.sub(r"\s+", " ", text).strip().lower()
     return text
-
-
-def _extract_choice_core(text: str) -> Optional[str]:
-    text = _ensure_text(text).strip()
-    if not text:
-        return None
-
-    # Prefer explicit "choice/answer/option" mentions.
-    keyword_match = re.search(
-        r"(?:final\s*(?:choice|answer)|correct\s*(?:choice|option|answer)|choice|option|answer)\s*[:\-]?\s*[\(\[]?\s*([A-Da-d])\b",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if keyword_match:
-        return keyword_match.group(1).upper()
-
-    # Accept short direct forms like "A", "(B)", "C: ...".
-    direct_match = re.match(r"^\s*[\(\[]?\s*([A-Da-d])(?:\s*[\)\]]|\s*[:\.\-]|$)", text)
-    if direct_match:
-        return direct_match.group(1).upper()
-
-    return None
-
-
-def extract_choice_answer(text: str, default: Optional[str] = None) -> Optional[str]:
-    text = _ensure_text(text)
-    candidates = []
-
-    boxed = extract_boxed_answer(text)
-    if boxed is not None:
-        candidates.append(boxed)
-
-    final_lines = re.findall(
-        r"Final\s*(?:Choice|Answer)\s*:\s*(.+)$",
-        text,
-        flags=re.IGNORECASE | re.MULTILINE,
-    )
-    if final_lines:
-        candidates.append(final_lines[-1])
-
-    candidates.append(text.strip())
-
-    for candidate in candidates:
-        letter = _extract_choice_core(candidate)
-        if letter is not None:
-            return letter
-
-    if default is None:
-        return None
-
-    fallback = _extract_choice_core(default)
-    return fallback if fallback is not None else "A"
 
 
 def medqa_gold_to_choice(sample: dict, default_choice: str = "A") -> str:

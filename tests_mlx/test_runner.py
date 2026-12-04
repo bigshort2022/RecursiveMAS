@@ -97,6 +97,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(after["source"][key], "changed")
         self.assertNotEqual(before, after)
 
+    def test_runtime_identity_tracks_shared_kv_and_limit_contracts(self):
+        from unittest.mock import patch
+        from recursive_mas.contracts import identity
+        from recursive_mlx import runner
+
+        before = runner.runtime_identity()
+        real = runner.sha256
+
+        def changed(path):
+            return "changed" if Path(path).name == "contracts.py" else real(path)
+
+        with patch.object(runner, "sha256", changed):
+            after = runner.runtime_identity()
+        self.assertNotEqual(identity(before), identity(after))
+
     def test_loads_transformers_v5_rotary_settings_for_all_three_backbones(self):
         from recursive_mlx.backend import load_backend
 

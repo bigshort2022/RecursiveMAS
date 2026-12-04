@@ -116,7 +116,7 @@ class ReferenceArmTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), stop_early=True), schema=2)
             budget = Budget(Limits(rounds=2, latent_steps=3, max_tokens=4, max_context=1024))
-            result = load_reference(root, data, budget)(_QUESTION, budget, chat_date=_DATE)
+            result = load_reference(root, data, budget)(_QUESTION, budget, chat_date=_DATE, task="math")
         vocab = _vocab()
         self.assertEqual(result["token_ids"], [vocab["<eos>"]])
         self.assertEqual(result["retry_token_ids"], [vocab["7"], vocab["}"], vocab["<eos>"]])
@@ -141,13 +141,38 @@ class ReferenceArmTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data, root, _ = validate_bundle(make_reference_bundle(Path(tmp)), schema=2)
             budget = Budget(Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024))
-            reference = load_reference(root, data, budget)(_QUESTION, budget, chat_date=_DATE)
+            reference = load_reference(root, data, budget)(_QUESTION, budget, chat_date=_DATE, task="math")
             with mx.stream(mx.cpu):
                 native = execute_sample(*load_roles(root, data, budget, 256 * 1024**2),
                                         _QUESTION, budget, chat_date=_DATE, cache="uncached")
         self.assertEqual(reference["token_ids"], [_vocab()["7"]] * 3)
         self.assertEqual(reference["retry_token_ids"], [_vocab()["7"]] * 16)
         for key in ("token_ids", "retry_token_ids", "text", "answer_retry", "rounds", "cache_policy"):
+            self.assertEqual(reference[key], native[key], key)
+        self.assertEqual([{k: v for k, v in s.items() if k != "elapsed_s"} for s in reference["stages"]],
+                         [{k: v for k, v in s.items() if k != "elapsed_s"} for s in native["stages"]])
+
+    @unittest.skipUnless(importlib.util.find_spec("mlx"), "same-work fixture requires pinned MLX")
+    def test_choice_task_uses_final_choice_retry_in_both_arms(self):
+        import mlx.core as mx
+        from recursive_mlx.benchmark.reference import load_reference
+        from recursive_mlx.runner import execute_sample, load_roles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), boxed=True), schema=2)
+            budget = Budget(Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024))
+            run = load_reference(root, data, budget)
+            math = run(_QUESTION, budget, chat_date=_DATE, task="math")
+            reference = run(_QUESTION, budget, chat_date=_DATE, task="choice")
+            with mx.stream(mx.cpu):
+                native = execute_sample(*load_roles(root, data, budget, 256 * 1024**2), _QUESTION, budget,
+                                        chat_date=_DATE, cache="uncached", task="choice")
+        # A numeric box is a final math answer but not an option letter, so only the
+        # choice task retries, with the reference "Final Choice" suffix.
+        self.assertFalse(math["answer_retry"])
+        self.assertTrue(reference["answer_retry"])
+        self.assertTrue(reference["text"].startswith("\\boxed{7}\nFinal Choice: \\boxed{"))
+        for key in ("token_ids", "retry_token_ids", "text", "answer_retry"):
             self.assertEqual(reference[key], native[key], key)
         self.assertEqual([{k: v for k, v in s.items() if k != "elapsed_s"} for s in reference["stages"]],
                          [{k: v for k, v in s.items() if k != "elapsed_s"} for s in native["stages"]])
@@ -164,8 +189,8 @@ class ReferenceArmTests(unittest.TestCase):
             admit(256 * 1024**2, 4 * 1024**3)
             data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), stop_early=True), schema=2)
             limits = Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024)
-            cpu = load_reference(root, data, Budget(limits))(_QUESTION, Budget(limits), chat_date=_DATE)
-            mps = load_reference(root, data, Budget(limits), device="mps")(_QUESTION, Budget(limits), chat_date=_DATE)
+            cpu = load_reference(root, data, Budget(limits))(_QUESTION, Budget(limits), chat_date=_DATE, task="math")
+            mps = load_reference(root, data, Budget(limits), device="mps")(_QUESTION, Budget(limits), chat_date=_DATE, task="math")
         self.assertEqual(mps["device"], "mps")
         self.assertEqual([cpu["token_ids"], cpu["retry_token_ids"]],
                          [mps["token_ids"], mps["retry_token_ids"]])
@@ -177,12 +202,12 @@ class ReferenceArmTests(unittest.TestCase):
             data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), boxed=True), schema=2)
             budget = Budget(Limits(latent_steps=1, max_tokens=3, max_context=1024))
             run = load_reference(root, data, budget)
-            result = run(_QUESTION, budget, chat_date=_DATE)
+            result = run(_QUESTION, budget, chat_date=_DATE, task="math")
             self.assertFalse(result["answer_retry"])
             self.assertEqual(result["token_ids"], [_vocab()[r"\boxed{7}"], _vocab()["<eos>"]])
             bounded = Budget(Limits(max_context=8))
             with self.assertRaisesRegex(ValueError, "context budget"):
-                run(_QUESTION, bounded, chat_date=_DATE)
+                run(_QUESTION, bounded, chat_date=_DATE, task="math")
 
     def test_rejects_resealed_unmatchable_model_link_and_tokenizer_payloads(self):
         import torch

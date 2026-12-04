@@ -152,6 +152,20 @@ class LinkLifecycleTests(unittest.TestCase):
                 train_links("inner_train", cfg_path, root / "interrupted", budget=_budget(lambda: bool(stopped)), emit=stop)
             self.assertFalse((root / "interrupted" / "links").exists())
             _json(cfg_path, {**inner, "resume": "interrupted/checkpoint-1"})
+            # A partial later checkpoint must refuse a same-directory resume before any update runs.
+            stale = root / "interrupted" / "checkpoint-2"
+            stale.mkdir(mode=0o700)
+            refused = []
+            with self.assertRaisesRegex(FileExistsError, "checkpoint-2"):
+                train_links("inner_train", cfg_path, root / "interrupted", budget=_budget(), emit=refused.append)
+            self.assertNotIn("optimizer_update", [e["type"] for e in refused])
+            self.assertEqual(list(stale.iterdir()), [])
+            stale.rmdir()
+            same = train_links("inner_train", cfg_path, root / "interrupted", budget=_budget(), emit=lambda _: None)
+            self.assertEqual(same["start"], "exact_resume")
+            same_weights = mx.load(str(root / "interrupted" / "links" / "inner_planner.safetensors"))
+            full_same = mx.load(str(root / "full" / "links" / "inner_planner.safetensors"))
+            self.assertTrue(all(mx.array_equal(full_same[key], same_weights[key]).item() for key in full_same))
             continued = train_links("inner_train", cfg_path, root / "continued", budget=_budget(), emit=lambda _: None)
             self.assertEqual(continued["start"], "exact_resume")
             exported = root / "continued" / "links" / "inner_planner.safetensors"

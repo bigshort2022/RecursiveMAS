@@ -428,6 +428,16 @@ def _load_tensors(stream: BinaryIO):
         raise CheckpointError("invalid safetensors checkpoint payload") from exc
 
 
+def require_unpublished(output: str | Path, updates: Iterable[int]) -> None:
+    """Refuse before training when a checkpoint this run would publish already exists."""
+    for update in updates:
+        path = Path(output) / f"checkpoint-{update}"
+        if os.path.lexists(path):
+            raise FileExistsError(
+                f"{path} already exists; resume from the latest valid checkpoint or use a new output directory"
+            )
+
+
 def save_checkpoint(
     path: str | Path, *, identity: CheckpointIdentity, progress: TrainingProgress,
     trainable: TensorInput, optimizer_tensors: TensorInput, optimizer_state: dict | None = None,

@@ -50,8 +50,13 @@ class WorkerProfiles(unittest.TestCase):
             report = self.infer(manifest, path, out, '--cache', 'ordinary', '--prefix-bytes', 1048576)
             self.assertEqual((report['worker_exit'], report['completed']), (0, 2))
             baseline, hit = self.records(out, ('a', 'b'))
-            self.assertEqual(baseline['token_ids'], hit['token_ids'])
-            self.assertEqual(baseline['retry_token_ids'], hit['retry_token_ids'])
+            plain = root / 'plain'
+            self.infer(manifest, path, plain, '--cache', 'ordinary')
+            for pooled, ordinary in zip((baseline, hit), self.records(plain, ('a', 'b')), strict=True):
+                self.assertFalse(any(s.get('prefix_hit') for s in ordinary['stages']))
+                self.assertEqual(pooled['token_ids'], ordinary['token_ids'])
+                self.assertEqual(pooled['retry_token_ids'], ordinary['retry_token_ids'])
+                self.assertEqual(pooled['text'], ordinary['text'])
             self.assertEqual([s['consumed_positions'] for s in baseline['stages']],
                              [s['consumed_positions'] for s in hit['stages']])
             self.assertTrue(hit['stages'][0]['prefix_hit'])

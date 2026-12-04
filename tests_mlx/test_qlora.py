@@ -252,6 +252,14 @@ class RoleTrainingTests(unittest.TestCase):
             self.assertFalse((interrupted / "adapter").exists())
             resumed = root / "resumed"
             config_path.write_text(json.dumps({**cfg, "resume": "interrupted/checkpoint-1"}))
+            stale = interrupted / "checkpoint-2"
+            stale.mkdir(mode=0o700)
+            refused = []
+            with self.assertRaisesRegex(FileExistsError, "checkpoint-2"):
+                train_role(config_path, interrupted, budget=budget(), emit=refused.append)
+            self.assertNotIn("training_started", [e["type"] for e in refused])
+            self.assertEqual(list(stale.iterdir()), [])
+            stale.rmdir()
             continuation = train_role(config_path, resumed, budget=budget(), emit=lambda event: None)
             self.assertEqual(continuation["start"], "exact_resume")
             self.assertEqual(continuation["final_eval"], full["final_eval"])

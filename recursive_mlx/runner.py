@@ -29,7 +29,7 @@ def runtime_identity():
     }
     source.update({
         f"recursive_mas/{name}": sha256(core / name)
-        for name in ("answers.py", "artifacts.py", "catalog.py", "prompts.py")
+        for name in ("answers.py", "artifacts.py", "catalog.py", "contracts.py", "prompts.py")
     })
     source.update({f"styles/{path.name}": sha256(path) for path in sorted((local / "styles").glob("*.py"))})
     for name in ("artifacts.py", "config.py"):
@@ -63,7 +63,8 @@ def execute_sample(roles, inner, outer, question, budget, *, style="sequential_l
 
         return run_sequential(roles, inner, outer, question, budget, emit=emit, build_prompt=build,
                               cache=cache, compile_selection=compile_selection, chunk_size=chunk_size,
-                              solver_only=solver_only, stream_tokens=stream_tokens, chat_date=chat_date)
+                              solver_only=solver_only, stream_tokens=stream_tokens, chat_date=chat_date,
+                              task=task)
     if prefix_pool is not None or solver_only or stream_tokens:
         raise ValueError("prefix reuse, solver-only control and token streaming require sequential inference")
     import time
@@ -262,7 +263,7 @@ def run(args, limits, *, budget=None, on_event=None):
                     batch = pending[start:start + batch_size]
                     results = run_batch(
                         roles, inner, outer, [row["question"] for row in batch], budget,
-                        chat_date=args.chat_date, chunk_size=chunk_size,
+                        chat_date=args.chat_date, chunk_size=chunk_size, task=task,
                         emit=lambda lane, event: emit_sample(batch[lane], event),
                     )
                     for row, result in zip(batch, results, strict=True):

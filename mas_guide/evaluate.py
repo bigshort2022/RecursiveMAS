@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 from inference.inference_utils import answer_grading
+from recursive_mas import answers
 from recursive_mas.contracts import EvaluationReference, identity
 from recursive_mlx.results import atomic_json
 
@@ -286,9 +287,17 @@ def read_run(output, rows, step_id):
     return run_hash, run_id, results
 
 
-def grader_sha256():
-    """sha256 of the answer_grading.py this guide scores with."""
+def legacy_grader_sha256():
+    """sha256 of answer_grading.py, the only grader file historical runs recorded."""
     return hashlib.sha256(Path(answer_grading.__file__).read_bytes()).hexdigest()
+
+
+def grader_sha256():
+    """sha256 over answer_grading.py and the shared answer extraction it imports."""
+    digest = hashlib.sha256()
+    for module in (answer_grading, answers):
+        digest.update(hashlib.sha256(Path(module.__file__).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def grade(grader, answer, text):
@@ -307,8 +316,8 @@ def grade(grader, answer, text):
 def score(step_id, set_name, rows, set_hash, run_hash, run_id, results):
     """Score immutable generation results; old receipts retain historical checks."""
     runtime = run_id["runtime"]
-    current = grader_sha256()
     independent = run_id.get("schema") == 2
+    current = grader_sha256() if independent else legacy_grader_sha256()
     if not independent and runtime["source"][GRADER_SOURCE] != current:
         raise StateError("runtime_mismatch", (
             f"historical {set_name} run's {GRADER_SOURCE} differs from this checkout's "

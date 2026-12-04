@@ -3,7 +3,7 @@
 import time
 import mlx.core as mx
 
-from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS, extract_boxed_answer
+from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS, ANSWER_RETRY_SUFFIXES, needs_answer_retry
 
 from recursive_mas.prompts import native_prompt, render_native_chat
 
@@ -11,9 +11,6 @@ from recursive_mas.contracts import AFFINE_KV, CACHE_POLICIES, Budget, Limits
 from .links import InnerLink, OuterLink, apply_link
 from .prefix_cache import TextPrefill, TextPrefixKey
 from .telemetry import note_python_trace, wall
-
-# Reference run.py always passes --ans; non-code retry generates 16 tokens after this suffix.
-ANSWER_RETRY_SUFFIX = "Final Answer: \\boxed{"
 
 
 class _Stage:
@@ -186,16 +183,12 @@ def _greedy(backend, embeds, max_new_tokens, eos, budget, *, cached=False, chunk
     return tokens
 
 
-def _needs_answer_retry(text):
-    return extract_boxed_answer(text) is None
-
-
-def _answer_retry(backend, output, eos, budget, **decoder_options):
-    """Mirror of reference ``run_answer_retry_stage`` for math (``--ans``, 16 new tokens).
+def _answer_retry(backend, output, eos, budget, *, task, **decoder_options):
+    """Mirror of reference ``run_answer_retry_stage`` for math/choice (``--ans``, 16 new tokens).
 
     Plain solver language model: no chat template, latents, or links.
     """
-    prompt = f"{output.rstrip()}\n{ANSWER_RETRY_SUFFIX}"
+    prompt = f"{output.rstrip()}\n{ANSWER_RETRY_SUFFIXES[task]}"
     # HF ``tokenizer(prompt)`` default: add_special_tokens=True; encode() has the same default.
     with wall(budget, "prompt_tokenizer_wall"):
         ids = backend.tokenizer.encode(prompt)
@@ -224,12 +217,15 @@ def run_sequential(
     stream_tokens=False,
     chat_date=None,
     solver_only=False,
+    task="math",
 ):
     """Greedy-only reference path. All latent tensors stay within this worker."""
     started, stages = time.monotonic(), []
     feedback = None
     if cache not in CACHE_POLICIES:
         raise ValueError("unsupported stage cache policy")
+    if task not in ANSWER_RETRY_SUFFIXES:
+        raise ValueError("unsupported sequential task")
     kv_bits = AFFINE_KV.get(cache)
     cache_latents = kv_bits is not None or cache in ("latent", "ordinary")
     cache_decode = kv_bits is not None or cache in ("decode", "ordinary")
@@ -306,7 +302,7 @@ def run_sequential(
     if backend.tokenizer is not None:
         # Reference solver output: batch_decode(skip_special_tokens=True), then strip().
         text = backend.tokenizer.decode(tokens, skip_special_tokens=True).strip()
-    retry = text is not None and _needs_answer_retry(text)
+    retry = text is not None and needs_answer_retry(text, task)
     event = {
         "type": "stage_completed",
         "role": "solver",
@@ -323,7 +319,7 @@ def run_sequential(
         t = time.monotonic()
         consumption = {}
         text, retry_tokens = _answer_retry(
-            backend, text, eos, budget, cached=cache_decode, chunk_size=chunk_size,
+            backend, text, eos, budget, task=task, cached=cache_decode, chunk_size=chunk_size,
             observe=consumption.update,
             select_token=select_token,
             token_event=observe_tokens("solver_answer_retry"),

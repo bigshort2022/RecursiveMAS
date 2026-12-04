@@ -1,5 +1,6 @@
 """Local, built-in-only affine base conversion inside an admitted worker."""
 
+import ctypes
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from recursive_mas.contracts import identity
 
 from .admission import CapacityError
 from .bundle import sha256
-from .results import atomic_json
+from .results import StorageUncertain, atomic_json, sync_directory
 
 _GROUP_SIZE = 64
 _MANIFEST = "conversion.json"
@@ -264,33 +265,25 @@ def _smoke(backend, tokenizer_probe, budget):
     return {"embedding_shape": list(embeddings.shape), "logits_shape": list(logits.shape)}
 
 
-def _sync_directory(directory):
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _publish(stage, output, files, budget):
-    for filename in files:
+def _publish(staged, destination, files, budget):
+    for name in files:
         budget.check()
-        with (stage / filename).open("rb") as stream:
+        with (staged / name).open("rb") as stream:
             os.fsync(stream.fileno())
+    sync_directory(staged)
+    # Darwin native workers: atomically publish the full directory, never
+    # replacing even an empty destination created by another process.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
     budget.check()
-    # Exclusive mkdir admits exactly one publisher, even if the path was created during conversion.
-    output.mkdir(mode=0o700)
+    if rename(os.fsencode(staged), os.fsencode(destination), 0x00000004):  # RENAME_EXCL
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
     try:
-        for filename in files:
-            (stage / filename).rename(output / filename)
-        _sync_directory(output)
-        _sync_directory(output.parent)
-        budget.check()
-        (stage / _MANIFEST).rename(output / _MANIFEST)
-        _sync_directory(output)
-    except BaseException:
-        shutil.rmtree(output)
-        raise
+        sync_directory(destination.parent)
+    except OSError as exc:
+        raise StorageUncertain("published model is visible but directory sync failed") from exc
 
 
 def convert_base(source, output, *, bits, budget, emit, keep_float=()):
@@ -316,7 +309,8 @@ def convert_base(source, output, *, bits, budget, emit, keep_float=()):
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix=".quantization-", dir=output.parent) as work:
-        stage = Path(work)
+        stage = Path(work) / "model"
+        stage.mkdir(mode=0o700)
         for filename, digest in source_files.items():
             budget.check()
             if not filename.endswith(".safetensors") and filename != _INDEX:
@@ -406,5 +400,5 @@ def convert_base(source, output, *, bits, budget, emit, keep_float=()):
             "modules": modules, "coverage": coverage, "smoke": smoke,
         }
         atomic_json(stage / _MANIFEST, report)
-        _publish(stage, output, files, budget)
+        _publish(stage, output, (*files, _MANIFEST), budget)
     return report

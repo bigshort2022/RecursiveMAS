@@ -4,11 +4,15 @@ import time
 import mlx.core as mx
 
 from .batching import BatchStage, greedy_batch
-from .engine import _answer_retry, _eos_token_id, _needs_answer_retry, prompt_embeds
+from recursive_mas.answers import ANSWER_RETRY_SUFFIXES, needs_answer_retry
+
+from .engine import _answer_retry, _eos_token_id, prompt_embeds
 from .links import apply_link
 
 
-def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, emit):
+def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, emit, task):
+    if task not in ANSWER_RETRY_SUFFIXES:
+        raise ValueError('unsupported sequential task')
     started = time.monotonic()
     rows = len(questions)
     stages = [[] for _ in questions]
@@ -64,14 +68,14 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
     for lane, ids in enumerate(tokens):
         budget.check()
         text = backend.tokenizer.decode(ids, skip_special_tokens=True).strip()
-        retry = _needs_answer_retry(text)
+        retry = needs_answer_retry(text, task)
         retry_tokens = []
         if retry:
             before = time.monotonic()
             stats = {}
             # Retry is a new stage with its own 16-token reference bound. It does
             # not advance the finished rows of the first batched decode.
-            text, retry_tokens = _answer_retry(backend, text, eos, budget, cached=True,
+            text, retry_tokens = _answer_retry(backend, text, eos, budget, task=task, cached=True,
                                                chunk_size=chunk_size, observe=stats.update)
             event = {'type': 'stage_completed', 'role': 'solver_answer_retry',
                      'round': number, 'output_tokens': len(retry_tokens),

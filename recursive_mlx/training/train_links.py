@@ -277,6 +277,11 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
         completed, parameters, moments, history = _restore(cfg, sampler, run, parameters)
         trainable.update(tree_unflatten(list(parameters.items())))
     start = "fresh" if cfg.resume is None else "exact_resume"
+
+    def due(update):
+        return update == cfg.updates or (cfg.checkpoint_every and update % cfg.checkpoint_every == 0)
+
+    checkpoint.require_unpublished(output, filter(due, range(completed + 1, cfg.updates + 1)))
     emit({"type": "training_started", "operation": operation, "start": start, "update": completed})
 
     for update in range(completed + 1, cfg.updates + 1):
@@ -331,7 +336,7 @@ def _train(operation, cfg, rows, models, inner, outer, *, endpoints, run, output
                   "microbatches": microbatches, "learning_rate": lr, **{k: v / examples for k, v in sums.items()}}
         history.append(record)
         emit({"type": "optimizer_update", "operation": operation, **record})
-        if update == cfg.updates or (cfg.checkpoint_every and update % cfg.checkpoint_every == 0):
+        if due(update):
             _check_peak(mx, budget)
             _save(cfg, sampler, run, output, parameters, moments, history)
             emit({"type": "training_checkpoint", "operation": operation, "update": update})

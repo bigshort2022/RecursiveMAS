@@ -246,6 +246,11 @@ def _run_training(cfg, *, model, loader, base, batches, run_identity, output, bu
         warm_hash = manifest["adapter_sha256"]
         start = "warm_start"
 
+    def due(update):
+        microstep = update * cfg.accumulation_steps
+        return microstep == cfg.microsteps or (cfg.checkpoint_every and microstep % cfg.checkpoint_every == 0)
+
+    checkpoint.require_unpublished(output, filter(due, range(completed + 1, total_updates + 1)))
     emit({"type": "training_started", "role": cfg.role, "start": start, "update": completed})
     loss_grad = nn.value_and_grad(model, default_loss)
 
@@ -288,7 +293,7 @@ def _run_training(cfg, *, model, loader, base, batches, run_identity, output, bu
                                              loss=default_loss, make_batch=make_batch)
         history.append(record)
         emit({"type": "optimizer_update", "role": cfg.role, **record})
-        if microstep == cfg.microsteps or (cfg.checkpoint_every and microstep % cfg.checkpoint_every == 0):
+        if due(update):
             _check_peak(mx, budget)
             progress = checkpoint.TrainingProgress(microstep, update, cfg.accumulation_steps, sampler.epoch,
                                                    sampler.permutation, sampler.cursor,

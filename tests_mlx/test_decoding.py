@@ -10,7 +10,7 @@ from recursive_mlx.engine import run_sequential
 from recursive_mlx.links import InnerLink, OuterLink
 
 EOS, EXTRA_EOS, VOCAB = 1, 9, 32
-PIECES = {4: "The answer is 2", 5: " so \\boxed{2}", 7: "2", 8: "}", EXTRA_EOS: "!"}
+PIECES = {4: "The answer is 2", 5: " so \\boxed{2}", 7: "2", 8: "}", EXTRA_EOS: "!", 10: " so \\boxed{B}"}
 RETRY_IDS = [20, 21, 22, 23, 24]
 
 
@@ -52,7 +52,7 @@ def script(backend, tokens, fallback=3):
     return contexts
 
 
-def run(solver_tokens, max_tokens=8, max_context=64, tokenizer=None, fallback=3):
+def run(solver_tokens, max_tokens=8, max_context=64, tokenizer=None, fallback=3, task="math"):
     roles = {role: tiny_backend() for role in ("planner", "critic", "solver")}
     roles["solver"].tokenizer = tokenizer if tokenizer is not None else StubTokenizer()
     contexts = script(roles["solver"], solver_tokens, fallback)
@@ -67,6 +67,7 @@ def run(solver_tokens, max_tokens=8, max_context=64, tokenizer=None, fallback=3)
         Budget(Limits(latent_steps=1, max_tokens=max_tokens, max_context=max_context)),
         emit=events.append,
         build_prompt=lambda backend, role, question, incoming: backend.embed([1, 2]),
+        task=task,
     )
     return result, events, roles["solver"].tokenizer, contexts
 
@@ -129,6 +130,29 @@ class DecodingTests(unittest.TestCase):
         self.assertEqual(
             result["text"], "The answer is 2\nFinal Answer: \\boxed{" + "2" * 16
         )
+
+    def test_choice_task_retries_numeric_box_with_final_choice_prompt(self):
+        # Reference run_answer_retry_stage: choice datasets retry when no option letter
+        # is extractable and append "Final Choice: \\boxed{" instead of the math suffix.
+        result, events, tokenizer, _ = run([4, 5, EOS, 7, 8, EOS], task="choice")
+        self.assertTrue(result["answer_retry"])
+        self.assertEqual(result["token_ids"], [4, 5, EOS])
+        self.assertEqual(result["retry_token_ids"], [7, 8, EOS])
+        prompt = "The answer is 2 so \\boxed{2}\nFinal Choice: \\boxed{"
+        self.assertEqual(tokenizer.encoded, [(prompt, {})])
+        self.assertEqual(result["text"], prompt + "2}")
+        self.assertEqual(events[-1]["role"], "solver_answer_retry")
+
+    def test_choice_task_skips_retry_when_option_letter_is_boxed(self):
+        result, events, tokenizer, _ = run([4, 10, EOS], task="choice")
+        self.assertFalse(result["answer_retry"])
+        self.assertEqual(tokenizer.encoded, [])
+        self.assertEqual(result["text"], "The answer is 2 so \\boxed{B}")
+        self.assertEqual(events[-1]["role"], "solver")
+
+    def test_unknown_task_is_rejected_before_execution(self):
+        with self.assertRaisesRegex(ValueError, "unsupported sequential task"):
+            run([4, EOS], task="code")
 
     def test_answer_retry_respects_context_budget(self):
         with self.assertRaisesRegex(ValueError, "context budget"):

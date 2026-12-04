@@ -29,10 +29,11 @@ Scaling Agent Collaboration through Recurrent Depth in Latent Space
 
 ## Apple Silicon / native MLX
 
-This fork includes an **experimental local MLX sequential-light backend** alongside
-the independent PyTorch reference. It includes an owned worker, ordinary stage-local
-KV, local affine conversion, and role/link training candidates. No full-profile
-quality, resource, training, or speed qualification is claimed.
+This fork includes an **experimental local MLX backend** alongside the independent PyTorch reference.
+It runs the sequential-light and sequential-scaled styles, plus mixture, distillation and deliberation.
+It includes an owned worker, ordinary stage-local KV, local affine conversion, and role/link training candidates.
+Batched, prefix-reuse and packed-KV (kv4/kv8) profiles are separate experimental profiles for sequential styles.
+No full-profile quality, resource, training, or speed qualification is claimed.
 
 - [Install, smoke, migrate a bundle, and resume](docs/MLX_PRODUCTION.md)
 - [Capabilities and unsupported combinations](docs/MLX_CAPABILITIES.md)

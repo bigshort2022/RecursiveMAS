@@ -260,7 +260,7 @@ def measure(request, budget, emit):
                     result["dispatch"] = budget.trace.report()
                     del budget.trace
             else:
-                result = loaded_arm(sample["question"], budget, chat_date=protocol.date)
+                result = loaded_arm(sample["question"], budget, chat_date=protocol.date, task=protocol.task)
             if protocol.schema == 2:
                 mx.synchronize()
                 _arm_result(protocol, trial, result)

@@ -1,7 +1,5 @@
 """Local, one-shot fusion for verified full-history role adapters."""
 
-import ctypes
-import os
 import shutil
 import stat
 import tempfile
@@ -15,9 +13,9 @@ from recursive_mas.contracts import identity
 from .admission import CapacityError
 from .quantization import (
     _FLOAT_DTYPES, _GROUP_SIZE, _INDEX, _SHARD, _TOKENIZER, _coverage, _inventory,
-    _read_object, _smoke, _tensors, _tokenizer_probe, _validate_metadata,
+    _publish, _read_object, _smoke, _tensors, _tokenizer_probe, _validate_metadata,
 )
-from .results import StorageUncertain, atomic_json, sync_directory
+from .results import atomic_json
 from .training import artifacts
 from .training.config import ROLES
 
@@ -286,27 +284,6 @@ def _float_coverage(model, layout):
     return modules, {"source_bytes": stored, "stored_bytes": stored, "logical_parameters": total,
                      "quantized_weights": 0, "quantized_modules": 0, "excluded_modules": list(modules),
                      "effective_bits_per_weight": 8 * stored / total}
-
-
-def _publish(staged, destination, files, budget):
-    for name in files:
-        budget.check()
-        with (staged / name).open("rb") as stream:
-            os.fsync(stream.fileno())
-    sync_directory(staged)
-    # Darwin native workers: atomically publish the full directory, never
-    # replacing even an empty destination created by another process.
-    rename = ctypes.CDLL(None, use_errno=True).renamex_np
-    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    budget.check()
-    if rename(os.fsencode(staged), os.fsencode(destination), 0x00000004):  # RENAME_EXCL
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), destination)
-    try:
-        sync_directory(destination.parent)
-    except OSError as exc:
-        raise StorageUncertain("fused model is visible but directory sync failed") from exc
 
 
 def verify_fused(directory, files, config):

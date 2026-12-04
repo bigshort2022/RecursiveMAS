@@ -8,7 +8,7 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS, extract_boxed_answer
+from recursive_mas.answers import ANSWER_RETRY_MAX_NEW_TOKENS, ANSWER_RETRY_SUFFIXES, needs_answer_retry
 from recursive_mas.artifacts import builtin_model_config
 from recursive_mas.contracts import chat_date as validate_chat_date
 from recursive_mas.prompts import native_prompt
@@ -431,9 +431,11 @@ def _greedy(role, prompt, max_tokens, eos, budget):
     return stage, tokens
 
 
-def _run(torch, roles, inner, outer, question, budget, *, chat_date):
+def _run(torch, roles, inner, outer, question, budget, *, chat_date, task):
     if not isinstance(question, str) or not 1 <= len(question) <= 100000:
         raise ValueError("reference requires a bounded nonempty question")
+    if task not in ANSWER_RETRY_SUFFIXES:
+        raise ValueError("unsupported reference task")
     date = validate_chat_date(chat_date)
     budget.check()
     started, stages = time.monotonic(), []
@@ -469,12 +471,12 @@ def _run(torch, roles, inner, outer, question, budget, *, chat_date):
     t = time.monotonic()
     stage, tokens = _greedy(solver, prompt, budget.limits.max_tokens, eos, budget)
     text = solver.tokenizer.decode(tokens, skip_special_tokens=True).strip()
-    retry = extract_boxed_answer(text) is None
+    retry = needs_answer_retry(text, task)
     stages.append(stage.record("solver", rounds, t, output_tokens=len(tokens), answer_retry=retry))
     retry_tokens = []
     if retry:
         t = time.monotonic()
-        prefix = f"{text.rstrip()}\nFinal Answer: \\boxed{{"
+        prefix = f"{text.rstrip()}\n{ANSWER_RETRY_SUFFIXES[task]}"
         ids = solver.tokenizer.encode(prefix, add_special_tokens=True)
         stage, retry_tokens = _greedy(solver, solver.embed(ids), ANSWER_RETRY_MAX_NEW_TOKENS, eos, budget)
         text = prefix + solver.tokenizer.decode(retry_tokens, skip_special_tokens=True)
@@ -517,11 +519,11 @@ def load_reference(root, data, budget, *, device="cpu"):
         torch.mps.synchronize()
     budget.check()
 
-    def run(question, budget, *, chat_date):
+    def run(question, budget, *, chat_date, task):
         if (torch.get_num_threads(), torch.get_num_interop_threads()) != (runtime["num_threads"], runtime["num_interop_threads"]):
             raise ValueError("reference Torch thread policy changed after model load")
         with torch.inference_mode(), torch.autocast(device, enabled=False):
-            return {**_run(torch, roles, inner, outer, question, budget, chat_date=chat_date),
+            return {**_run(torch, roles, inner, outer, question, budget, chat_date=chat_date, task=task),
                     "device": device}
 
     return run
