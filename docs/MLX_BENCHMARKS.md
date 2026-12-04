@@ -1,6 +1,6 @@
 # Paired inference benchmarks
 
-Freeze one comparison and held-out input before running. Schema 2 takes `input`, its `input_sha256`, `task` (`math` or `choice`), optional `style` (default `sequential_light`), `chat_date`, `seed`, `synthetic`, `warmups`, `warm_blocks`, `cold_prompts`, and exact `limits`, `memory_budget_bytes`, and `reserve_bytes`. `arms` has `baseline` and `candidate`; each specifies `bundle`, `bundle_id` from `inspect`, `cache`, `compile_selection`, `chunk_size` (integer or null), and `solver_only`. Every sample in a warm block is unique across blocks. Set `synthetic: true` for random-weight fixtures. Schema 1 remains the historical single-bundle cache comparison.
+Freeze one comparison and held-out input before running. Schema 2 takes `input`, its `input_sha256`, `task` (`math` or `choice`), optional `style` (default `sequential_light`), optional `choice_prompt` (`standard`, or `gpqa` for the reference's GPQA sequential solver instruction; choice task only), `chat_date`, `seed`, `synthetic`, `warmups`, `warm_blocks`, `cold_prompts`, and exact `limits`, `memory_budget_bytes`, and `reserve_bytes`. `arms` has `baseline` and `candidate`; each specifies `bundle`, `bundle_id` from `inspect`, `cache`, `compile_selection`, `chunk_size` (integer or null), and `solver_only`. Every sample in a warm block is unique across blocks. Set `synthetic: true` for random-weight fixtures. Schema 1 remains the historical single-bundle cache comparison.
 
 | `comparison` | Changed input |
 | --- | --- |
@@ -11,6 +11,9 @@ Freeze one comparison and held-out input before running. Schema 2 takes `input`,
 | `fused` | Verified unfused adapter -> separately sealed fused/requantized role with retrained links. |
 | `single_solver` | Recursive -> same solver without latent roles. Changed work, not a backend speedup. |
 | `pytorch` | Same local float sequential-light bundle, uncached, eager greedy and same limits. Set `baseline.backend` to `torch-cpu` or `torch-mps`; candidate defaults to `mlx`. CPU vs Metal is a same-host backend/device comparison, not a language speedup. The Torch arm is pinned to intra-op=1 and inter-op=1 threads, so `torch-cpu` is a constrained single-thread diagnostic/reference baseline, not representative tuned PyTorch CPU performance; `qualify` records this as `pytorch_baseline` from the run's runtime identity. Its ratios describe only those exact configurations, and a C++ decision still needs an identical-work comparison against optimized Python MLX. |
+
+Only identical-work comparisons (`compile`, `chunk`, `pytorch`, and `kv` between exact cache policies) can reach a timing `pass`.
+Changed-work comparisons (`kv4`/`kv8`, `affine`, `lora`, `fused`, `single_solver`) report timing as descriptive only: `qualify` keeps their timing `inconclusive` even when the ratios meet the thresholds.
 
 ```sh
 recursive-mas-mlx benchmark --protocol /approved/protocol.json --output /private/campaign/warm \
@@ -23,7 +26,8 @@ Match the protocol by giving `--rounds`, `--latent-steps`, `--max-tokens`, `--ma
 
 V2 records host graph/enqueue wall time and wall time spent in synchronization separately. These are not GPU event time. The compiler observations cover actual public token-selection signatures, first graph calls, first completed calls, and Python trace counts. No whole-model/cache export was attempted. Reported process RSS and MLX allocator counters overlap and are not summed.
 
-Use `recursive-mas-mlx soak --protocol … --output … --arm candidate --duration-s 1800 --trial-limit … --allow-unqualified` with the same frozen limits and budget flags, ensuring the protocol timeout exceeds the requested duration. It rotates through frozen warm prompts with fresh stage state and durable receipts, samples pressure under the lease, and reports an inconclusive trial cap rather than reducing duration. Its repetitions never increase independent quality N. `python -m recursive_mlx.benchmark.campaign` runs the predeclared warm/cold/soak sequence and scores only afterward.
+Use `recursive-mas-mlx soak --protocol … --output … --arm candidate --duration-s 1800 --trial-limit … --allow-unqualified` with the same frozen limits and budget flags.
+The protocol `timeout_s` is one absolute deadline set before model load, so it must cover the measured load, compilation, warmup, the full requested soak and teardown, not just the soak duration; a deadline that only barely exceeds the soak will truthfully time out. It rotates through frozen warm prompts with fresh stage state and durable receipts, samples pressure under the lease, and reports an inconclusive trial cap rather than reducing duration. Its repetitions never increase independent quality N. `python -m recursive_mlx.benchmark.campaign` runs the predeclared warm/cold/soak sequence and scores only afterward.
 
 Gold is read only by `qualify`. It records independent evaluator identity, parse coverage, missing/failed observations, exact paired quality bounds, and block-resampled timing intervals. A 50-prompt zero-loss canary cannot prove 1-point non-inferiority.
 The 100-prompt campaign minimum bounds the timing workload only, so such a campaign may return inconclusive.

@@ -39,6 +39,51 @@ class ReleaseCampaignTests(unittest.TestCase):
             self.assertIn('at least 1800 seconds', denied['error']['message'])
             self.assertFalse((root / 'short-real').exists())
 
+    def test_soak_observes_host_memory_without_readmitting_its_resident_models(self):
+        from unittest import mock
+
+        import mlx.core as mx
+
+        from recursive_mas.contracts import Budget, Limits, RunRequest
+        from recursive_mlx import resources
+        from recursive_mlx.admission import CapacityError
+        from recursive_mlx.benchmark.soak import soak
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = build(root / 'models')
+            source, _ = _inputs(root)
+            protocol = root / 'campaign.json'
+            arm = _arm(bundle)
+            raw = _protocol(source, protocol, comparison='kv', arms={'baseline': {**arm, 'cache': 'uncached'},
+                                                                  'candidate': arm})
+            limits = Limits(**raw['limits'])
+            request = RunRequest('soak', limits, config=str(protocol), output=str(root / 'soak'),
+                                 memory_budget_bytes=MEMORY, reserve_bytes=raw['reserve_bytes'],
+                                 allow_unqualified=True, soak_duration_s=100, soak_trial_limit=2)
+            budget = Budget(limits)
+            budget.memory_budget_bytes = MEMORY
+
+            # Once the worker's models are resident only about the budget itself is free,
+            # so re-admitting budget + reserve would refuse the soak that already holds it.
+            def probe(argv, timeout):
+                if argv[0].endswith('sysctl'):
+                    return str(100 * MEMORY).encode()
+                return b'System-wide memory free percentage: 1%'
+
+            memory_limit, cache_limit = mx.set_memory_limit(MEMORY), mx.set_cache_limit(0)
+            try:
+                with mock.patch.object(resources.subprocess, 'check_output', side_effect=probe):
+                    with self.assertRaises(CapacityError):
+                        resources.admit(MEMORY, raw['reserve_bytes'])
+                    result = soak(request, budget, lambda _: None)
+            finally:
+                mx.set_memory_limit(memory_limit)
+                mx.set_cache_limit(cache_limit)
+            self.assertEqual(result['completed'], 2)
+            proof = json.loads((root / 'soak' / 'soak.json').read_text())
+            self.assertEqual([row['reported_free_percent'] for row in proof['host_observations']], [1, 1])
+
     def test_fixture_campaign_drives_warm_cold_soak_and_independent_scoring(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

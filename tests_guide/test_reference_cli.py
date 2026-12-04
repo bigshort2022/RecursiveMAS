@@ -31,6 +31,18 @@ class ReferenceCliTest(unittest.TestCase):
         matched = run.parse_args([*common, "--num_rollouts=1"])
         self.assertEqual((legacy.num_rollouts, matched.num_rollouts), (10, 1))
 
+    def test_retry_budget_must_be_positive_or_the_family_default(self):
+        import contextlib
+        import io
+
+        common = ["--style", "mixture", "--dataset", "math500"]
+        self.assertEqual(run.parse_args(common).ans_max_new_tokens, -1)
+        self.assertEqual(run.parse_args([*common, "--ans_max_new_tokens", "16"]).ans_max_new_tokens, 16)
+        for invalid in ("0", "-2"):
+            with self.subTest(value=invalid), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                run.parse_args([*common, "--ans_max_new_tokens", invalid])
+
     def test_local_resolver_never_acquires_missing_overrides(self):
         args = run.parse_args(["--style", "sequential_light", "--dataset", "math500"])
         with patch("inference.load_from_repo.snapshot_repo",

@@ -382,8 +382,9 @@ class _Role:
         if positions > self.model.config.max_position_embeddings:
             raise ValueError("reference model context exceeded; input was not truncated")
 
-    def prompt(self, role, question, incoming, date):
-        ids = native_prompt(self, role, question, has_latent=incoming is not None, date=date)
+    def prompt(self, role, question, incoming, date, choice_prompt):
+        ids = native_prompt(self, role, question, has_latent=incoming is not None, date=date,
+                            choice_prompt=choice_prompt)
         left = self.embed(ids.prefix)
         if ids.suffix is None:
             return left
@@ -431,7 +432,7 @@ def _greedy(role, prompt, max_tokens, eos, budget):
     return stage, tokens
 
 
-def _run(torch, roles, inner, outer, question, budget, *, chat_date, task):
+def _run(torch, roles, inner, outer, question, budget, *, chat_date, task, choice_prompt):
     if not isinstance(question, str) or not 1 <= len(question) <= 100000:
         raise ValueError("reference requires a bounded nonempty question")
     if task not in ANSWER_RETRY_SUFFIXES:
@@ -445,7 +446,7 @@ def _run(torch, roles, inner, outer, question, budget, *, chat_date, task):
     def rollout(role_name, label, incoming, edge, round_number):
         t = time.monotonic()
         role = roles[role_name]
-        prompt = role.prompt(role_name, question, incoming, date)
+        prompt = role.prompt(role_name, question, incoming, date, choice_prompt)
         stage = _UncachedStage(role, prompt, steps, budget)
         pending, states = None, []
         for _ in range(steps):
@@ -466,7 +467,7 @@ def _run(torch, roles, inner, outer, question, budget, *, chat_date, task):
             feedback = rollout("solver", "solver_feedback", refined, "outer_31", round_number)
 
     solver = roles["solver"]
-    prompt = solver.prompt("solver", question, refined, date)
+    prompt = solver.prompt("solver", question, refined, date, choice_prompt)
     eos = solver.tokenizer.eos_token_id
     t = time.monotonic()
     stage, tokens = _greedy(solver, prompt, budget.limits.max_tokens, eos, budget)
@@ -519,11 +520,12 @@ def load_reference(root, data, budget, *, device="cpu"):
         torch.mps.synchronize()
     budget.check()
 
-    def run(question, budget, *, chat_date, task):
+    def run(question, budget, *, chat_date, task, choice_prompt="standard"):
         if (torch.get_num_threads(), torch.get_num_interop_threads()) != (runtime["num_threads"], runtime["num_interop_threads"]):
             raise ValueError("reference Torch thread policy changed after model load")
         with torch.inference_mode(), torch.autocast(device, enabled=False):
-            return {**_run(torch, roles, inner, outer, question, budget, chat_date=chat_date, task=task),
+            return {**_run(torch, roles, inner, outer, question, budget, chat_date=chat_date, task=task,
+                                 choice_prompt=choice_prompt),
                     "device": device}
 
     return run

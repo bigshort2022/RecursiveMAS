@@ -95,7 +95,7 @@ def parser():
     convert.add_argument("--host-reserve-bytes", type=int, default=4 * 1024**3)
     convert.add_argument("--timeout-s", type=float, default=120)
     run = sub.add_parser(
-        "run", help="Bounded greedy sequential-light math/choice inference."
+        "run", help="Bounded greedy math/choice inference for the bundle's collaboration style."
     )
     run.add_argument("--bundle", type=Path, required=True)
     run.add_argument(
@@ -115,6 +115,8 @@ def parser():
     run.add_argument("--cancel-grace-s", type=float, default=5)
     run.add_argument("--rounds", type=int, default=1)
     run.add_argument("--task", choices=("math", "choice"), default="math")
+    run.add_argument("--choice-prompt", choices=("standard", "gpqa"), default="standard",
+                     help="Sequential choice solver instruction; gpqa matches the reference GPQA prompt.")
     run.add_argument("--latent-steps", type=int, default=4)
     run.add_argument("--max-tokens", type=int, default=32)
     run.add_argument("--max-context", type=int, default=2048)
@@ -150,7 +152,7 @@ def main(argv=None):
                 "schema": 1,
                 "qualification": "experimental",
                 "backend": "mlx",
-                "style": "sequential_light",
+                "styles": ["sequential_light", "sequential_scaled", "mixture", "distillation", "deliberation"],
                 "sampling": "greedy",
                 "model_quality": "unqualified",
                 "training": "experimental",
@@ -266,7 +268,7 @@ def main(argv=None):
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,
                     cancel_grace_s=args.cancel_grace_s, dry_run=args.dry_run,
                     allow_unqualified=args.allow_unqualified, chat_date=args.chat_date,
-                    task=args.task,
+                    task=args.task, choice_prompt=args.choice_prompt,
                     cache=args.cache,
                     compile_selection=args.compile_selection,
                     prefill_chunk_size=args.prefill_chunk_size, stream_tokens=args.stream_tokens,

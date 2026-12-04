@@ -78,6 +78,7 @@ class Protocol:
     memory_budget_bytes: int
     reserve_bytes: int
     style: str = "sequential_light"
+    choice_prompt: str = "standard"
 
     @property
     def bundle(self):
@@ -206,9 +207,13 @@ def load_protocol(path):
         raise ValueError("invalid frozen benchmark protocol fields")
     schema = raw["schema"]
     extra = {"bundle", "bundle_id", "policies"} if schema == 1 else {"comparison", "arms"}
-    if not _COMMON_FIELDS | extra <= raw.keys() <= _COMMON_FIELDS | extra | ({"style"} if schema == 2 else set()):
+    if not _COMMON_FIELDS | extra <= raw.keys() <= _COMMON_FIELDS | extra | ({"style", "choice_prompt"} if schema == 2 else set()):
         raise ValueError("invalid frozen benchmark protocol fields")
     style = raw.get("style", "sequential_light")
+    choice_prompt = raw.get("choice_prompt", "standard")
+    if choice_prompt not in ("standard", "gpqa") or (choice_prompt != "standard" and (
+            raw.get("task") != "choice" or style not in ("sequential_light", "sequential_scaled"))):
+        raise ValueError("the GPQA choice prompt applies only to the sequential choice task")
     style_topology(style)
     if type(raw["synthetic"]) is not bool or type(raw["seed"]) is not int:
         raise ValueError("benchmark requires an explicit synthetic flag and integer seed")
@@ -257,7 +262,7 @@ def load_protocol(path):
         identity(raw), schema, raw.get("comparison", "kv"), source, raw["input_sha256"], chat_date(raw["chat_date"]),
         raw["task"], raw["synthetic"], raw["seed"], tuple(warmups), tuple(map(tuple, blocks)), tuple(cold),
         MappingProxyType(arms),
-        limits, raw["memory_budget_bytes"], raw["reserve_bytes"], style,
+        limits, raw["memory_budget_bytes"], raw["reserve_bytes"], style, choice_prompt,
     )
 
 

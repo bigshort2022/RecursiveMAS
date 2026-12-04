@@ -55,11 +55,16 @@ class _Config:
         raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
         inner = {"role", "accumulation_steps", "cosine_weight", "mse_weight"}
         outer = {"rounds", "max_latent_tokens", "supervise_final_only", "non_last_loss_weight", "recompute"}
-        required = {"bundle", "dataset", "updates"}
-        if operation == "inner_train":
-            required.add("role")
+        # Reference-sensitive recipe fields are explicit: native defaults are not the reference recipe.
+        required = {"bundle", "dataset", "updates", "schedule", "warmup_steps", "batch_size", "max_length"}
+        required |= {"role", "accumulation_steps"} if operation == "inner_train" else {"rounds"}
         invalid = outer if operation == "inner_train" else inner
-        if type(raw) is not dict or not required <= raw.keys() <= ({f.name for f in fields(cls)} - invalid):
+        if type(raw) is not dict:
+            raise ValueError("link training configuration must be a JSON object")
+        missing = sorted(required - raw.keys())
+        if missing:
+            raise ValueError(f"link training configuration must set the reference recipe fields: {', '.join(missing)}")
+        if not raw.keys() <= ({f.name for f in fields(cls)} - invalid):
             raise ValueError("invalid configuration fields for the link training operation")
         for key in ("bundle", "dataset", "resume"):
             if key != "resume" or raw.get(key) is not None:
@@ -393,7 +398,8 @@ def _publish(output, operation, cfg, *, modules, endpoints, data, bundle_id, run
             inventory[file] = artifacts.file_sha256(stage / file, budget=budget)
             trained[key] = {**endpoint, "file": file, "sha256": inventory[file]}
         receipt = "training_receipt.json"
-        atomic_json(stage / receipt, {"schema_version": 1, "config": cfg.effective(), "identity": asdict(run),
+        atomic_json(stage / receipt, {"schema_version": 1, "config": cfg.effective(), "link_dtype": "float32",
+                                     "identity": asdict(run),
                                      "initialization": "input_bundle_links", "estimated_peak_bytes": estimate,
                                      "qualification": "supported_unqualified", "step_history": history, **metrics})
         inventory[receipt] = artifacts.file_sha256(stage / receipt, budget=budget)

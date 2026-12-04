@@ -97,7 +97,7 @@ def _train_bundle_links(case, adapted, data, root, *, prefix=""):
     for role, row in data["roles"].items():
         config.write_text(json.dumps({
             "bundle": str(seed), "dataset": str(inner_input), "role": role,
-            "updates": 1, "max_length": 32,
+            "updates": 1, "max_length": 32, "schedule": "constant", "warmup_steps": 0, "batch_size": 1, "accumulation_steps": 1,
         }))
         training = root / f"train-{role}"
         _cli(case, "train-inner", "--config", config, "--output", training, *resources)
@@ -114,7 +114,7 @@ def _train_bundle_links(case, adapted, data, root, *, prefix=""):
     }}) + "\n")
     config.write_text(json.dumps({
         "bundle": str(seed), "dataset": str(outer_input), "updates": 1, "max_length": 32,
-        "rounds": 2, "max_latent_tokens": 1,
+        "rounds": 2, "max_latent_tokens": 1, "schedule": "constant", "warmup_steps": 0, "batch_size": 1,
     }))
     outer = root / "trained-outer"
     _cli(case, "train-outer", "--config", config, "--output", outer, *resources)

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from recursive_mas.contracts import identity
-from recursive_mlx.resources import admit
+from recursive_mlx.resources import host_memory
 from recursive_mlx.results import Receipts, RunLock, atomic_json
 from recursive_mlx.runner import execute_sample, load_roles, read_samples, runtime_identity
 
@@ -60,7 +60,7 @@ def soak(request, budget, emit):
         mx.set_cache_limit(0)
         roles, inner, outer = load_roles(root, data, budget, request.memory_budget_bytes)
         mx.synchronize()
-        host = [admit(request.memory_budget_bytes, request.reserve_bytes)]
+        host = [host_memory()]
         started = time.monotonic()
         last_observation = started
         work = {'decoder_positions': 0, 'completed_output_tokens': 0}
@@ -71,6 +71,7 @@ def soak(request, budget, emit):
             phase = execute_sample(roles, inner, outer, sample['question'], budget, style=protocol.style,
                                    chat_date=protocol.date, cache=arm.cache, compile_selection=arm.compile_selection,
                                    chunk_size=arm.chunk_size, solver_only=arm.solver_only, task=protocol.task,
+                                   choice_prompt=protocol.choice_prompt,
                                    frozen_results=sample.get('frozen_tools'))
             mx.synchronize()
             if mx.get_peak_memory() > request.memory_budget_bytes:
@@ -84,14 +85,14 @@ def soak(request, budget, emit):
                                     'work': counts})
             now = time.monotonic()
             if now - last_observation >= 15:
-                host.append(admit(request.memory_budget_bytes, request.reserve_bytes))
+                host.append(host_memory())
                 last_observation = now
                 emit({'type': 'soak_progress', 'completed': index, 'resident_seconds': now - started})
             if now - started >= duration:
                 break
         budget.check()
         elapsed = time.monotonic() - started
-        host.append(admit(request.memory_budget_bytes, request.reserve_bytes))
+        host.append(host_memory())
         result = {'schema': 1, 'run_hash': receipts.run_hash, 'protocol_id': protocol.id, 'arm_id': arm.id,
                   'kind': 'native-soak', 'completed': index, 'requested_seconds': duration,
                   'completed_resident_seconds': elapsed, 'status': ('synthetic_only' if protocol.synthetic else

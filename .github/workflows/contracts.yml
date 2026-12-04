@@ -5,6 +5,7 @@ on:
     paths:
       - 'recursive_m*/**'
       - 'tests_mlx/**'
+      - 'qualification/**'
       - '.github/workflows/contracts.yml'
   push:
     branches: ['main', 'feat/recursivemas-guided-workflow', 'fm/recursivemas-mlx-production']

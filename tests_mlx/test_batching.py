@@ -124,6 +124,30 @@ class BatchTests(unittest.TestCase):
                         self.assertEqual(greedy_batch(backend, batch, 4, eos, _budget()),
                                          [oracle[i] for i in order])
 
+    def test_batched_edges_keep_the_scalar_source_dtype_and_overflow_check(self):
+        import tempfile
+        from pathlib import Path
+
+        from recursive_mlx.batch_runtime import run_batch
+        from recursive_mlx.bundle import validate_bundle
+        from recursive_mlx.runner import execute_sample, load_roles
+        from test_runner import make_bundle
+
+        limits = Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=256, max_samples=2)
+        with tempfile.TemporaryDirectory() as folder:
+            data, root, _ = validate_bundle(make_bundle(Path(folder)), schema=2)
+            roles, inner, outer = load_roles(root, data, Budget(limits), 256 * 1024**2)
+        # Scalar reference rule: non-feedback edges emit the source embedding dtype (float16 here),
+        # so an edge whose values exceed float16 must be refused at the link on both paths.
+        roles["planner"].model.set_dtype(mx.float16)
+        link = outer["outer_12"]
+        link.ln_target.weight = link.ln_target.weight * 1e6
+        with self.assertRaisesRegex(ValueError, "non-finite link output"):
+            execute_sample(roles, inner, outer, "hello", Budget(limits), cache="ordinary")
+        with self.assertRaisesRegex(ValueError, "non-finite link output"):
+            run_batch(roles, inner, outer, ["hello", "hello hello"], Budget(limits), chat_date=None,
+                      chunk_size=None, emit=lambda *_: None, task="math")
+
     def test_empty_over_limit_and_unsupported_batches_fail(self):
         backend = _backend("qwen3")
         cases = (

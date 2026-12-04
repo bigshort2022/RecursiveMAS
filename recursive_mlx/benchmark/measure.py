@@ -61,7 +61,7 @@ def _generation_id(protocol, trial, sample, runtime_hash, *, limits=None):
         semantics = {"decoder_policy": f"greedy-eos-answer-retry-v1:{mode}:{selection}:{arm.backend}",
                      "prefill_chunk_size": arm.chunk_size}
     profile = ResolvedProfile(
-        arm.bundle_id, runtime_hash, identity({"template": "native-v1", "date": protocol.date}),
+        arm.bundle_id, runtime_hash, identity({"template": "native-v1", "date": protocol.date, "choice_prompt": protocol.choice_prompt}),
         task=protocol.task, cache=trial.cache, style=protocol.style, **semantics,
     )
     return GenerationRun(profile, identity([sample]), limits or protocol.limits, replicate=trial.id,
@@ -256,13 +256,14 @@ def measure(request, budget, emit):
                     *loaded_arm, sample["question"], budget, style=protocol.style,
                     chat_date=protocol.date, cache=arm.cache, compile_selection=arm.compile_selection,
                     chunk_size=arm.chunk_size, solver_only=arm.solver_only, task=protocol.task,
-                    frozen_results=sample.get("frozen_tools"),
+                    choice_prompt=protocol.choice_prompt, frozen_results=sample.get("frozen_tools"),
                 )
                 if protocol.schema == 2:
                     result["dispatch"] = budget.trace.report()
                     del budget.trace
             else:
-                result = loaded_arm(sample["question"], budget, chat_date=protocol.date, task=protocol.task)
+                result = loaded_arm(sample["question"], budget, chat_date=protocol.date, task=protocol.task,
+                                    choice_prompt=protocol.choice_prompt)
             if protocol.schema == 2:
                 mx.synchronize()
                 _arm_result(protocol, trial, result)

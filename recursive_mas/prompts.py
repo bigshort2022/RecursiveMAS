@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from types import SimpleNamespace
 import re
 from typing import Optional
 
@@ -670,8 +671,16 @@ class PromptSegments:
     suffix: Optional[list[int]] = None
 
 
-def native_prompt(tokenizer, role, question, *, has_latent, date=None):
-    """Render the non-thinking sequential-light generation profile."""
+CHOICE_PROMPT_MODES = {"standard": 0, "gpqa": 2}
+
+
+def native_prompt(tokenizer, role, question, *, has_latent, date=None, choice_prompt="standard"):
+    """Render the non-thinking sequential-light generation profile.
+
+    ``choice_prompt="gpqa"`` selects the reference's GPQA solver instruction (choice_old_prompt=2).
+    """
+    if choice_prompt not in CHOICE_PROMPT_MODES:
+        raise ValueError("unsupported choice prompt mode")
     slots = (PLANNER_SLOT, REFINED_SLOT, FEEDBACK_SLOT)
     if any(slot in question for slot in slots):
         raise ValueError("question contains a reserved latent-slot marker")
@@ -684,7 +693,9 @@ def native_prompt(tokenizer, role, question, *, has_latent, date=None):
     elif role == "critic":
         prompt, slot = build_math_refiner_prompt_with_slot(question), PLANNER_SLOT
     elif role == "solver":
-        prompt, slot = build_math_solver_prompt_with_slots(question), REFINED_SLOT
+        mode = CHOICE_PROMPT_MODES[choice_prompt]
+        options = SimpleNamespace(choice_old_prompt=mode, solver_pre_question=0) if mode else None
+        prompt, slot = build_math_solver_prompt_with_slots(question, args=options), REFINED_SLOT
     else:
         raise ValueError("unsupported sequential-light role")
     if slot is not None and not has_latent:

@@ -117,7 +117,8 @@ class NativePipelineTest(unittest.TestCase):
             for role, row in data["roles"].items():
                 config.write_text(json.dumps({
                     "bundle": str(adapted / "bundle.json"), "dataset": str(inner_source),
-                    "role": role, "updates": 1, "max_length": 32,
+                    "role": role, "updates": 1, "max_length": 32, "schedule": "constant", "warmup_steps": 0, 
+                    "batch_size": 1, "accumulation_steps": 1,
                 }))
                 training = root / f"train-inner-{role}"
                 self.assertEqual(cli("train-inner", "--config", config, "--output", training,
@@ -138,6 +139,7 @@ class NativePipelineTest(unittest.TestCase):
             config.write_text(json.dumps({
                 "bundle": str(next_seed / "bundle.json"), "dataset": str(outer_input),
                 "updates": 1, "max_length": 32, "rounds": 2, "max_latent_tokens": 1,
+                "schedule": "constant", "warmup_steps": 0, "batch_size": 1,
             }))
             outer_output = root / "train-outer"
             self.assertEqual(cli("train-outer", "--config", config, "--output", outer_output,

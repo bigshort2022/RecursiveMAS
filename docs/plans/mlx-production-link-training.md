@@ -39,7 +39,7 @@ Create `recursive_mlx/training/{link_data,losses,inner,outer,optim}.py` and `tes
 - [ ] Recomputation versus non-recomputation preserves loss/gradients and leaves other role classes untouched. Padded batching remains unsupported until separate masks/position checks pass.
 - [ ] Tiny actual CLI inner/outer operations produce re-loadable links, and exported links execute the native recurrent inference path. Checkpoint continuation is exercised through the shared implementation at release integration.
 
-Proposed check: `python -m unittest discover -s tests_mlx -p test_link_training.py -v` in separate native and Torch-reference qualification environments. Proposed runtime: `recursive-mas-mlx train-inner --config /approved/inner.json --output /private/inner` and `train-outer --config /approved/outer.json --output /private/outer`. These command surfaces are implementation targets.
+Proposed check: `python -m unittest discover -s tests_mlx -p test_link_training.py -v` in separate native and Torch-reference qualification environments. Runtime: `recursive-mas-mlx train-inner --config /approved/inner.json --output /private/inner --memory-budget-bytes BYTES` and `recursive-mas-mlx train-outer --config /approved/outer.json --output /private/outer --memory-budget-bytes BYTES`; both commands exist and require the explicit recipe fields in `docs/MLX_TRAINING.md`.
 
 ## Risks / unknowns
 

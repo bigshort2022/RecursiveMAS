@@ -25,7 +25,8 @@ def main(argv=None):
         parser.error('schema 2 and an explicit matching --fixture/real policy are required')
     duration = 0.01 if args.fixture else 1800
     if not 1 <= args.trial_limit <= 100000 or protocol.limits.timeout_s <= duration:
-        parser.error('campaign requires a bounded trial cap and operation timeout longer than the soak')
+        parser.error('campaign requires a bounded trial cap and an operation timeout longer than the soak; '
+                     'one absolute deadline must also cover model load, compilation, warmup and teardown')
     if not args.fixture and (len(protocol.warmups) < 2 or len(protocol.warm_blocks) < 5
                              or sum(map(len, protocol.warm_blocks)) < 100 or len(protocol.cold_prompts) < 10):
         parser.error('real campaigns require the predeclared minimum warmups, blocks, prompts and cold pairs')

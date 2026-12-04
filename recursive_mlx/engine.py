@@ -86,9 +86,10 @@ def latent_rollout(backend, inner, embeds, steps, budget, *, cached=False, chunk
     return mx.concatenate(states, axis=1)
 
 
-def prompt_embeds(backend, role, question, incoming, chat_date=None):
+def prompt_embeds(backend, role, question, incoming, chat_date=None, choice_prompt="standard"):
     segments = native_prompt(
-        backend.tokenizer, role, question, has_latent=incoming is not None, date=chat_date
+        backend.tokenizer, role, question, has_latent=incoming is not None, date=chat_date,
+        choice_prompt=choice_prompt,
     )
     left = backend.embed(segments.prefix)
     if segments.suffix is None:
@@ -97,12 +98,14 @@ def prompt_embeds(backend, role, question, incoming, chat_date=None):
     return mx.concatenate([left, incoming.astype(left.dtype), right], axis=1)
 
 
-def prompt_prefill(backend, role, question, incoming, *, date, pool, model_identity, prompt_identity):
+def prompt_prefill(backend, role, question, incoming, *, date, pool, model_identity, prompt_identity,
+                   choice_prompt="standard"):
     segments = native_prompt(
-        backend.tokenizer, role, question, has_latent=incoming is not None, date=date
+        backend.tokenizer, role, question, has_latent=incoming is not None, date=date,
+        choice_prompt=choice_prompt,
     )
     if not segments.prefix:
-        return prompt_embeds(backend, role, question, incoming, chat_date=date)
+        return prompt_embeds(backend, role, question, incoming, chat_date=date, choice_prompt=choice_prompt)
     dtype = backend.embedding_dtype
     key = TextPrefixKey(
         model_identity, None, role, prompt_identity, range(len(segments.prefix)),

@@ -62,6 +62,34 @@ class WorkerProfiles(unittest.TestCase):
             self.assertTrue(hit['stages'][0]['prefix_hit'])
             self.assertEqual(hit['stages'][0]['decoder_positions'], 1)
 
+    def test_batched_resume_keeps_the_uninterrupted_batch_boundaries(self):
+        import shutil
+
+        from recursive_mas.contracts import identity
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            manifest = build(root / 'bundle')
+            source = root / 'input.json'
+            source.write_text(json.dumps([{'id': 'a', 'question': 'hello hello hello hello'},
+                                          {'id': 'b', 'question': 'hello'}, {'id': 'c', 'question': 'hello'}]))
+            whole, resumed = root / 'whole', root / 'resumed'
+            options = ('--cache', 'ordinary', '--batch-size', 2)
+            self.infer(manifest, source, whole, *options)
+            shutil.copytree(whole, resumed)
+            # Interrupted after lane 0 of the first batch [a, b] was committed.
+            (resumed / f"sample-{identity('b')}.json").unlink()
+            (resumed / 'summary.json').unlink()
+            report = self.infer(manifest, source, resumed, *options)
+            self.assertEqual((report['completed'], report['resumed']), (3, 2))
+
+            def logical(row):
+                return {**row, 'elapsed_s': None,
+                        'stages': [{**s, 'elapsed_s': None} for s in row['stages']]}
+
+            expected, again = self.records(whole, ('a', 'b', 'c')), self.records(resumed, ('a', 'b', 'c'))
+            self.assertEqual([logical(x) for x in again], [logical(x) for x in expected])
+
     def test_affine_cache_and_batch_have_distinct_worker_profiles(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -140,7 +168,8 @@ class WorkerProfiles(unittest.TestCase):
                     data.write_text(json.dumps(sample) + "\n")
                     cfg = root / (style + '-train.json')
                     cfg.write_text(json.dumps({'bundle': str(bundle), 'dataset': str(data), 'updates': 1,
-                                               'rounds': 2, 'max_length': 256, 'max_latent_tokens': 2}))
+                                               'rounds': 2, 'max_length': 256, 'max_latent_tokens': 2,
+                                               'schedule': 'constant', 'warmup_steps': 0, 'batch_size': 1}))
                     report = self.cli('train-outer', '--config', cfg, '--output', root / (style + '-trained'),
                                       '--memory-budget-bytes', CAP)
                     self.assertEqual(set(report['active_links']), set(style_topology(style)[1]))

@@ -41,7 +41,7 @@ Create `recursive_mlx/training/{__init__,config,data,role,checkpoint,artifacts}.
 - [ ] Kill/storage faults cannot promote a partial checkpoint or adapter; published inference bundles are never modified in place.
 - [ ] Actual project CLI trains and exports; native loader consumes exported adapter; final post-update held-out and downstream MAS scores, not only training loss, govern promotion.
 
-Proposed checks: `python -m unittest discover -s tests_mlx -p test_qlora.py -v` and `... -p test_training_checkpoint.py -v`. Proposed runtime: `recursive-mas-mlx train-role --config /approved/role-config.json --output /private/role-run` then `recursive-mas-mlx run --profile /approved/adapted-profile.json ...`. Complete argument schema is implemented from shared requests; these are planned commands.
+Proposed checks: `python -m unittest discover -s tests_mlx -p test_qlora.py -v` and `... -p test_training_checkpoint.py -v`. Runtime: `recursive-mas-mlx train-role --config /approved/role-config.json --output /private/role-run --memory-budget-bytes BYTES`, then seal the exported adapter into a schema 2 bundle and run `recursive-mas-mlx run --bundle /approved/adapted/bundle.json --input /approved/input.json --output /private/run --memory-budget-bytes BYTES --allow-unqualified`. See `recursive-mas-mlx <command> --help` for the full argument schema.
 
 Source-verified upstream inspection: `mlx_lm.lora --help` or `python -m mlx_lm lora --help`. Rank/scale/dropout/keys are YAML configuration, not nonexistent dedicated flags. Adapter-only `--resume-adapter-file` is not project exact-state resume.
 

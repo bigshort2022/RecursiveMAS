@@ -45,7 +45,7 @@ Completion integration gate: pure cache mathematics may begin after contracts, b
 - [ ] After worker integration, actual admitted controller-backed CLI profile selection and Python API execute the cached path and produce cache-aware receipts; benchmark reports distinguish latent versus decode contribution. This mandatory completion gate is owned jointly by the cache and runtime integration owners.
 - [ ] Synchronization/compiled candidates preserve the same hidden/logit/token/offset fixtures, nonfinite error boundaries and cancellation semantics, including 255/256/257 growth, EOS-first/EOS-after-one/cap and changed incoming latents. Validate shape/adapter/export reload signatures independently of fresh stage cache resets.
 
-Proposed check: `python -m unittest discover -s tests_mlx -p test_cache.py -v`. Proposed smoke: `recursive-mas-mlx smoke --cache ordinary --rounds 3`; expose that option during implementation, not as an existing command. Full-size timing/quality is a release-plan gate.
+Proposed check: `python -m unittest discover -s tests_mlx -p test_cache.py -v`. Smoke: `recursive-mas-mlx smoke --cache ordinary --rounds 3` (an existing command). Full-size timing/quality is a release-plan gate.
 
 ## Risks / unknowns
 

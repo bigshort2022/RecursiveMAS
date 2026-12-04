@@ -10,7 +10,8 @@ from .engine import _answer_retry, _eos_token_id, prompt_embeds
 from .links import apply_link
 
 
-def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, emit, task):
+def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, emit, task,
+              choice_prompt='standard'):
     if task not in ANSWER_RETRY_SUFFIXES:
         raise ValueError('unsupported sequential task')
     started = time.monotonic()
@@ -20,7 +21,7 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
 
     def prompts(role, incoming):
         backend = roles[role]
-        return [prompt_embeds(backend, role, q, slot, chat_date=chat_date)
+        return [prompt_embeds(backend, role, q, slot, chat_date=chat_date, choice_prompt=choice_prompt)
                 for q, slot in zip(questions, incoming, strict=True)]
 
     def record(label, number, observations, start, lanes=None, **metadata):
@@ -50,7 +51,8 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
             if step + 1 < count:
                 hidden = stage.append(pending)
         own = apply_link(inner[role], mx.concatenate(states, axis=1), inputs[0].dtype)
-        mapped = apply_link(outer[link_name], own, mx.float32)
+        mapped = apply_link(outer[link_name], own,
+                            mx.float32 if label == 'solver_feedback' else inputs[0].dtype)
         record(label, number, stage.observation(), start, latent_steps=count)
         return [mapped[i:i+1] for i in range(rows)]
 

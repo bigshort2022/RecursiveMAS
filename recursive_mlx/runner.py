@@ -48,25 +48,27 @@ def runtime_identity():
 def execute_sample(roles, inner, outer, question, budget, *, style="sequential_light", cache="uncached",
                    chat_date=None, compile_selection=False, chunk_size=None, solver_only=False,
                    emit=lambda _: None, prefix_pool=None, model_ids=None, stream_tokens=False,
-                   task="math", frozen_results=None):
+                   task="math", frozen_results=None, choice_prompt="standard"):
     from .engine import prompt_embeds, prompt_prefill, run_sequential
 
     if style in ("sequential_light", "sequential_scaled"):
         if prefix_pool is None:
-            build = partial(prompt_embeds, chat_date=chat_date)
+            build = partial(prompt_embeds, chat_date=chat_date, choice_prompt=choice_prompt)
         else:
-            prompt_id = identity({"prompt": "native-v1", "date": chat_date})
+            prompt_id = identity({"prompt": "native-v1", "date": chat_date, "choice_prompt": choice_prompt})
 
             def build(backend, role, text, incoming):
                 return prompt_prefill(backend, role, text, incoming, date=chat_date, pool=prefix_pool,
-                                      model_identity=model_ids[role], prompt_identity=prompt_id)
+                                      model_identity=model_ids[role], prompt_identity=prompt_id,
+                                      choice_prompt=choice_prompt)
 
         return run_sequential(roles, inner, outer, question, budget, emit=emit, build_prompt=build,
                               cache=cache, compile_selection=compile_selection, chunk_size=chunk_size,
                               solver_only=solver_only, stream_tokens=stream_tokens, chat_date=chat_date,
                               task=task)
-    if prefix_pool is not None or solver_only or stream_tokens:
-        raise ValueError("prefix reuse, solver-only control and token streaming require sequential inference")
+    if prefix_pool is not None or solver_only or stream_tokens or choice_prompt != "standard":
+        raise ValueError("prefix reuse, solver-only control, token streaming and the GPQA choice prompt "
+                         "require sequential inference")
     import time
 
     from .styles import native_numerics
@@ -137,6 +139,9 @@ def run(args, limits, *, budget=None, on_event=None):
     batch_size = getattr(args, "batch_size", 1)
     prefix_bytes = getattr(args, "prefix_bytes", 0)
     task = getattr(args, "task", "math")
+    choice_prompt = getattr(args, "choice_prompt", "standard")
+    if choice_prompt != "standard" and (task != "choice" or style not in ("sequential_light", "sequential_scaled")):
+        raise ValueError("the GPQA choice prompt applies only to the sequential choice task")
     chunk_size = getattr(args, "prefill_chunk_size", None)
     if style not in ("sequential_light", "sequential_scaled") and (
         batch_size != 1 or prefix_bytes or getattr(args, "stream_tokens", False)
@@ -166,6 +171,7 @@ def run(args, limits, *, budget=None, on_event=None):
         "chat_date": args.chat_date,
         "style": style,
         "task": task,
+        "choice_prompt": choice_prompt,
     }
     if args.dry_run:
         return planned
@@ -190,7 +196,7 @@ def run(args, limits, *, budget=None, on_event=None):
                        batch_size=batch_size, prefix_bytes=prefix_bytes) > args.memory_budget_bytes:
         raise CapacityError("weights, workspace and allocated KV exceed the inference budget")
     profile = ResolvedProfile(
-        bundle_id, identity(runtime), identity({"template": "native-v1", "date": args.chat_date}),
+        bundle_id, identity(runtime), identity({"template": "native-v1", "date": args.chat_date, "choice_prompt": choice_prompt}),
         style=style, task=task, cache=cache, prefill_chunk_size=chunk_size,
         batch_size=batch_size, prefix_bytes=prefix_bytes,
         decoder_policy=("greedy-eos-answer-retry-v1-compiled-selection"
@@ -280,15 +286,19 @@ def run(args, limits, *, budget=None, on_event=None):
             if batch_size > 1:
                 from .batch_runtime import run_batch
 
-                for start in range(0, len(pending), batch_size):
-                    batch = pending[start:start + batch_size]
+                waiting = {row["id"] for row in pending}
+                for start in range(0, len(samples), batch_size):
+                    batch = samples[start:start + batch_size]
+                    if waiting.isdisjoint(row["id"] for row in batch):
+                        continue
                     results = run_batch(
                         roles, inner, outer, [row["question"] for row in batch], budget,
-                        chat_date=args.chat_date, chunk_size=chunk_size, task=task,
+                        chat_date=args.chat_date, chunk_size=chunk_size, task=task, choice_prompt=choice_prompt,
                         emit=lambda lane, event: emit_sample(batch[lane], event),
                     )
                     for row, result in zip(batch, results, strict=True):
-                        commit_sample(row, result)
+                        if row["id"] in waiting:
+                            commit_sample(row, result)
             else:
                 for row in pending:
                     result = execute_sample(
@@ -296,7 +306,7 @@ def run(args, limits, *, budget=None, on_event=None):
                         style=style, chat_date=args.chat_date, cache=cache,
                         compile_selection=getattr(args, "compile_selection", False), chunk_size=chunk_size,
                         stream_tokens=getattr(args, "stream_tokens", False),
-                        task=task,
+                        task=task, choice_prompt=choice_prompt,
                         prefix_pool=pool, model_ids=model_ids, frozen_results=row.get("frozen_tools"),
                     )
                     commit_sample(row, result)

@@ -212,6 +212,7 @@ class RunRequest:
     prefill_chunk_size: int | None = None
     stream_tokens: bool = False
     replicate: str = "default"
+    choice_prompt: str = "standard"
     benchmark_trial: str | None = None
 
     batch_size: int = 1
@@ -243,6 +244,10 @@ class RunRequest:
             chat_date(self.chat_date)
         if self.task not in ("math", "choice"):
             raise ValueError("unsupported native inference task")
+        if self.choice_prompt not in ("standard", "gpqa") or (
+            self.choice_prompt != "standard" and (self.operation != "infer" or self.task != "choice")
+        ):
+            raise ValueError("the GPQA choice prompt requires choice-task inference")
         if self.cache not in CACHE_POLICIES:
             raise ValueError("unsupported native cache policy")
         if self.prefill_chunk_size is not None and (

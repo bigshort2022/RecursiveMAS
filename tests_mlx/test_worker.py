@@ -131,6 +131,41 @@ class OwnedWorkerTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_ok_terminal_frame_without_a_result_is_a_crashed_worker(self):
+        import socket
+        from types import SimpleNamespace
+
+        from recursive_mlx import controller
+
+        for frame, expected in ((b'{"schema": 1, "type": "terminal", "status": "ok"}\n', "crashed"),
+                                (b'{"schema": 1, "type": "terminal", "status": "ok", "result": {}}\n', "ok")):
+            with self.subTest(expected=expected):
+                parent, child = socket.socketpair()
+                with parent:
+                    child.sendall(frame)
+                    child.close()
+                    process = SimpleNamespace(poll=lambda: 0, terminate=lambda: None, pid=-1, wait=lambda: 0)
+                    status, code, _ = controller._exchange(
+                        process, parent, controller._Events(None), time.monotonic() + 30, None, 0.1)
+                self.assertEqual((status, code), (expected, 0))
+
+    def test_failing_observer_callback_does_not_stop_later_event_delivery(self):
+        from recursive_mlx.controller import _Events
+
+        seen = []
+
+        def observer(event):
+            seen.append(event)
+            if event == "first":
+                raise RuntimeError("observer failed")
+
+        events = _Events(observer)
+        events.send("first")
+        events.send("second")
+        events.close()
+        events.thread.join(30)
+        self.assertEqual(seen, ["first", "second"])
+
     def test_inherited_lease_survives_controller_fd_close(self):
         from recursive_mlx.admission import CapacityError, accelerator_lease
 

@@ -135,6 +135,36 @@ class PromptPolicyTests(unittest.TestCase):
         self.assertTrue(bytes(slotted.suffix).endswith(b"right"))
         self.assertNotIn(b"<<LATENT_", bytes(slotted.prefix + slotted.suffix))
 
+    def test_gpqa_choice_prompt_matches_the_reference_gpqa_solver_instruction(self):
+        from recursive_mas.contracts import Limits, RunRequest
+        from recursive_mas.prompts import CHOICE_PROMPT_MODES, native_prompt
+
+        class Tokenizer:
+            def apply_chat_template(self, messages, **options):
+                return messages[-1]["content"]
+
+            def encode(self, text, *, add_special_tokens):
+                return list(text.encode())
+
+        question = "Which?\nA. one\nB. two"
+        rendered = {mode: native_prompt(Tokenizer(), "solver", question, has_latent=True, choice_prompt=mode)
+                    for mode in ("standard", "gpqa")}
+        # Reference text (inference_mas.build_math_solver_prompt, choice_old_prompt 0 vs 2).
+        self.assertTrue(bytes(rendered["standard"].suffix).endswith(
+            b"B. two\n\nSolve the question and put the final choice inside \\boxed{}, for example \\boxed{A}."))
+        self.assertTrue(bytes(rendered["gpqa"].suffix).endswith(
+            b"B. two\nFinal Choice: put only the option letter in \\boxed{}, e.g., \\boxed{A}."))
+        try:
+            from inference.run import GPQA_DEFAULT_CHOICE_OLD_PROMPT
+        except ImportError:
+            GPQA_DEFAULT_CHOICE_OLD_PROMPT = 2  # the reference CLI's published GPQA default
+        self.assertEqual(CHOICE_PROMPT_MODES["gpqa"], GPQA_DEFAULT_CHOICE_OLD_PROMPT)
+        with self.assertRaisesRegex(ValueError, "choice prompt"):
+            native_prompt(Tokenizer(), "solver", question, has_latent=True, choice_prompt="mmlu")
+        with self.assertRaisesRegex(ValueError, "choice-task inference"):
+            RunRequest("infer", Limits(), bundle="b", input="i", output="o", choice_prompt="gpqa")
+        RunRequest("infer", Limits(), bundle="b", input="i", output="o", task="choice", choice_prompt="gpqa")
+
     def test_template_rejects_erased_duplicated_and_injected_slots(self):
         from recursive_mas.prompts import PLANNER_SLOT, native_prompt
 

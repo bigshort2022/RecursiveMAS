@@ -48,7 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--trust_remote_code", type=int, default=1, choices=[0, 1])
     p.add_argument("--do_sample", type=int, default=1, choices=[0, 1], help="1 = sample (default), 0 = greedy decoding.")
     p.add_argument("--ans", type=int, default=1, choices=[0, 1], help="1 = retry missing answers (default), 0 = no retry.")
-    p.add_argument("--ans_max_new_tokens", type=int, default=-1, help="Retry token cap; -1 uses the family default.")
+    p.add_argument("--ans_max_new_tokens", type=_retry_budget, default=-1,
+                   help="Positive retry token cap; -1 uses the family default.")
     p.add_argument("--device", default=None)
     p.add_argument(
         "--ckpt_override",
@@ -121,6 +122,13 @@ def infer_temperature(dataset: str, explicit: float) -> float:
         return MBPPPLUS_TEMPERATURE
     # lcb uses the recommended temperature, or --temperature if explicitly provided.
     return explicit
+
+
+def _retry_budget(value: str) -> int:
+    number = int(value)
+    if number != -1 and number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive token count, or -1 for the family default")
+    return number
 
 
 def parse_args(argv: Sequence[str] | None = None, *, report: Callable = discard_log) -> argparse.Namespace:

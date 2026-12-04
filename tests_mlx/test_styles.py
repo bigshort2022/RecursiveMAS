@@ -289,25 +289,32 @@ class NativeStyleTests(unittest.TestCase):
         limits = Limits(rounds=1, latent_steps=2, max_tokens=6)
         arm = SimpleNamespace(backend="mlx", cache="uncached", compile_selection=False, chunk_size=None,
                               solver_only=False)
-        frozen = SimpleNamespace(arms={"candidate": arm}, limits=limits, style="distillation")
-        for task, decoded, retried, prompt in cases:
-            with self.subTest(task=task, decoded=decoded), mx.stream(mx.cpu):
-                learner = Model([*decoded, *retried])
-                result = execute_sample({"expert": Model(), "learner": learner}, {"expert": Link()},
-                                        {"outer_el": Link()}, "Question", Budget(limits),
-                                        style="distillation", task=task)
-                self.assertEqual(result["token_ids"], decoded)
-                self.assertEqual(result["retry_token_ids"], retried)
-                self.assertIs(result["answer_retry"], prompt is not None)
-                if prompt is None:
-                    self.assertEqual(result["text"], pieces[decoded[0]])
-                    self.assertNotIn("learner_answer_retry", [s["role"] for s in result["stages"]])
-                else:
-                    self.assertEqual(learner.tokenizer.encoded[-1], prompt)
-                    self.assertEqual(result["text"], prompt + "".join(pieces[t] for t in retried if t))
-                    final = result["stages"][-1]
-                    self.assertEqual((final["role"], final["output_tokens"]), ("learner_answer_retry", len(retried)))
-                _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
+        from recursive_mas.catalog import FINAL_ROLE, style_topology
+
+        for style in ("distillation", "mixture", "deliberation"):
+            frozen = SimpleNamespace(arms={"candidate": arm}, limits=limits, style=style)
+            names, edges = style_topology(style)
+            final_role = FINAL_ROLE[style]
+            for task, decoded, retried, prompt in cases:
+                with self.subTest(style=style, task=task, decoded=decoded), mx.stream(mx.cpu):
+                    roles = {name: Model() for name in names}
+                    roles[final_role] = final = Model([*decoded, *retried])
+                    result = execute_sample(roles, dict.fromkeys(names, Link()), dict.fromkeys(edges, Link()),
+                                            "Question", Budget(limits), style=style, task=task,
+                                            frozen_results=[] if style == "deliberation" else None)
+                    self.assertEqual(result["token_ids"], decoded)
+                    self.assertEqual(result["retry_token_ids"], retried)
+                    self.assertIs(result["answer_retry"], prompt is not None)
+                    retry_role = f"{final_role}_answer_retry"
+                    if prompt is None:
+                        self.assertEqual(result["text"], pieces[decoded[0]])
+                        self.assertNotIn(retry_role, [s["role"] for s in result["stages"]])
+                    else:
+                        self.assertEqual(final.tokenizer.encoded[-1], prompt)
+                        self.assertEqual(result["text"], prompt + "".join(pieces[t] for t in retried if t))
+                        last = result["stages"][-1]
+                        self.assertEqual((last["role"], last["output_tokens"]), (retry_role, len(retried)))
+                    _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
 
     def test_native_tool_tag_stops_before_append_and_reencodes_frozen_assistant_prefix(self):
         import mlx.core as mx

@@ -1,5 +1,6 @@
 """Native pipeline integration with local, randomly initialized synthetic models."""
 
+import importlib.util
 import json
 import math
 import random
@@ -84,8 +85,45 @@ class LinkDataTests(unittest.TestCase):
             prepare_outer(row, roles=roles, max_length=2, rounds=1)
 
 
+_TORCH = importlib.util.find_spec("torch") is not None and importlib.util.find_spec("accelerate") is not None
+
+
+def _reference_epoch(size, batch):
+    """Batch sizes the reference DataLoader(shuffle=True, drop_last=True) yields in one epoch."""
+    import torch
+
+    loader = torch.utils.data.DataLoader(list(range(size)), batch_size=batch, shuffle=True, drop_last=True)
+    return [len(rows) for rows in loader]
+
+
+def _reference_windows(size, batch, accumulation, updates):
+    """Microbatches per optimizer step in the reference train_inner loop under real Accelerate."""
+    import torch
+    from accelerate import Accelerator
+    from accelerate.state import AcceleratorState, GradientState
+
+    accelerator = Accelerator(gradient_accumulation_steps=accumulation, cpu=True)
+    try:
+        model = accelerator.prepare(torch.nn.Linear(1, 1))
+        loader = accelerator.prepare(torch.utils.data.DataLoader(
+            list(range(size)), batch_size=batch, shuffle=True, drop_last=True))
+        windows, count = [], 0
+        while len(windows) < updates:
+            for _ in loader:
+                with accelerator.accumulate(model):
+                    count += 1
+                    if accelerator.sync_gradients:
+                        windows.append(count)
+                        count = 0
+            # A full pass leaves no partial window: Accelerate syncs at the end of the loader.
+        return windows[:updates]
+    finally:
+        AcceleratorState._reset_state(True)
+        GradientState._reset_state()
+
+
 class DropLastSamplerTests(unittest.TestCase):
-    """Oracle: torch DataLoader(shuffle=True, drop_last=True) yields len == N // B full batches per epoch."""
+    """Oracle: the real torch DataLoader(shuffle=True, drop_last=True) batch structure."""
 
     def sampler(self, size, batch, seed=3):
         import numpy as np
@@ -94,22 +132,51 @@ class DropLastSamplerTests(unittest.TestCase):
 
         return _Sampler(size, batch, np.random.default_rng(seed))
 
+    @unittest.skipUnless(_TORCH, "reference loader oracle requires torch and accelerate")
     def test_each_epoch_yields_only_full_disjoint_batches(self):
-        for size, batch, per_epoch in ((5, 2, 2), (5, 4, 1), (4, 2, 2), (6, 3, 2)):
+        for size, batch in ((5, 2), (5, 4), (4, 2), (6, 3), (10, 2)):
             with self.subTest(size=size, batch=batch):
+                expected = _reference_epoch(size, batch)
                 sampler = self.sampler(size, batch)
                 for epoch in range(3):
-                    drawn = [sampler.take() for _ in range(per_epoch)]
+                    drawn = [sampler.take() for _ in expected]
                     self.assertEqual(sampler.epoch, epoch)
                     self.assertTrue(sampler.epoch_finished)
-                    self.assertEqual([len(b) for b in drawn], [batch] * per_epoch)
+                    self.assertEqual([len(b) for b in drawn], expected)
                     flat = [i for b in drawn for i in b]
                     self.assertEqual(len(set(flat)), len(flat))
                     self.assertTrue(set(flat) <= set(range(size)))
 
     def test_dataset_smaller_than_one_batch_is_refused(self):
+        if _TORCH:
+            self.assertEqual(_reference_epoch(3, 4), [])  # the reference raises "Dataloader is empty"
         with self.assertRaisesRegex(ValueError, "smaller than one batch"):
             self.sampler(3, 4)
+
+    @unittest.skipUnless(_TORCH, "Accelerate gradient oracle requires torch and accelerate")
+    def test_inner_gradient_scale_matches_accelerate_backward(self):
+        import torch
+        from accelerate import Accelerator
+        from accelerate.state import AcceleratorState, GradientState
+
+        from recursive_mlx.training.optim import inner_gradient_scale
+
+        for accumulation in (1, 2, 3):
+            with self.subTest(accumulation=accumulation):
+                accelerator = Accelerator(gradient_accumulation_steps=accumulation, cpu=True)
+                try:
+                    model = accelerator.prepare(torch.nn.Linear(2, 1, bias=False))
+                    with torch.no_grad():
+                        model.weight.copy_(torch.tensor([[0.5, -1.0]]))
+                    with accelerator.accumulate(model):
+                        loss = (model(torch.tensor([[3.0, 4.0]])) ** 2).sum()
+                        # train_inner.py: accelerator.backward(outputs["loss"] / args.grad_accum_steps)
+                        accelerator.backward(loss / accumulation)
+                    raw = 2 * (0.5 * 3.0 - 1.0 * 4.0) * torch.tensor([[3.0, 4.0]])
+                    torch.testing.assert_close(model.weight.grad, raw * inner_gradient_scale(accumulation))
+                finally:
+                    AcceleratorState._reset_state(True)
+                    GradientState._reset_state()
 
     def test_restore_mid_epoch_and_at_epoch_end_continues_identically(self):
         from types import SimpleNamespace
@@ -133,6 +200,120 @@ class DropLastSamplerTests(unittest.TestCase):
                                    sampler_permutation=(0, 1, 2, 3, 4))
         with self.assertRaisesRegex(ValueError, "update boundary"):
             stale.restore(old_tail, SimpleNamespace(batch_size=2, accumulation_steps=1))
+
+
+class LinkRecipeTests(unittest.TestCase):
+    def test_reference_recipe_fields_are_required_before_any_model_load(self):
+        from recursive_mlx.training.train_links import train_links
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cfg = root / "config.json"
+            _json(cfg, {"bundle": "bundle.json", "dataset": "train.jsonl", "updates": 1, "role": "planner"})
+            with self.assertRaisesRegex(ValueError, "accumulation_steps, batch_size, max_length, schedule, warmup_steps"):
+                train_links("inner_train", cfg, root / "inner", budget=_budget(), emit=lambda _: None)
+            _json(cfg, {"bundle": "bundle.json", "dataset": "train.jsonl", "updates": 1, "schedule": "cosine",
+                        "warmup_steps": 1, "batch_size": 2, "max_length": 64})
+            with self.assertRaisesRegex(ValueError, "recipe fields: rounds"):
+                train_links("outer_train", cfg, root / "outer", budget=_budget(), emit=lambda _: None)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["config.json"])
+
+
+class ReferenceScheduleTests(unittest.TestCase):
+    """Real native link training against the reference loader/Accelerate update windows."""
+
+    def run_training(self, body):
+        import mlx.core as mx
+        import numpy as np
+
+        from recursive_mlx.admission import CapacityError, accelerator_lease
+        from recursive_mlx.resources import admit
+        from test_runner import make_bundle
+
+        try:
+            with accelerator_lease(), ExitStack() as cleanup, tempfile.TemporaryDirectory() as folder:
+                admit(256 * 1024**2, 4 * 1024**3)
+                cleanup.callback(mx.set_default_device, mx.default_device())
+                cleanup.callback(random.setstate, random.getstate())
+                cleanup.callback(np.random.set_state, np.random.get_state())
+                mx.set_default_device(mx.cpu)
+                root = Path(folder)
+                (root / "bundle").mkdir()
+                make_bundle(root / "bundle")
+                body(root)
+        except CapacityError as exc:
+            self.skipTest(str(exc))
+
+    @unittest.skipUnless(_TORCH, "reference Accelerate oracle requires torch and accelerate")
+    def test_inner_windows_and_mid_epoch_resume_follow_the_reference_loader(self):
+        import mlx.core as mx
+
+        from recursive_mlx.training.train_links import train_links
+
+        def body(root):
+            cfg_path = root / "config.json"
+            recipe = {"bundle": "bundle/bundle.json", "dataset": "train.jsonl", "role": "planner",
+                      "schedule": "cosine", "warmup_steps": 1, "max_length": 64, "learning_rate": 0.01}
+            for size, batch, accumulation, updates in ((10, 2, 2, 4), (7, 2, 3, 2), (5, 4, 1, 2)):
+                with self.subTest(size=size, batch=batch, accumulation=accumulation):
+                    _rows(root / "train.jsonl", [{"input_ids": [4 + i % 20, 2, 3], "loss_mask": [0, 0, 1]}
+                                                 for i in range(size)])
+                    _json(cfg_path, {**recipe, "updates": updates, "batch_size": batch,
+                                     "accumulation_steps": accumulation})
+                    events = []
+                    train_links("inner_train", cfg_path, root / f"w-{size}-{batch}", budget=_budget(), emit=events.append)
+                    self.assertEqual([e["microbatches"] for e in events if e["type"] == "optimizer_update"],
+                                     _reference_windows(size, batch, accumulation, updates))
+            # N=10, batch 2, accumulation 2: checkpoint-1 sits mid-epoch at sampler position 4 of 10.
+            _rows(root / "train.jsonl", [{"input_ids": [4 + i, 2, 3], "loss_mask": [0, 0, 1]} for i in range(10)])
+            config = {**recipe, "updates": 4, "batch_size": 2, "accumulation_steps": 2, "checkpoint_every": 1}
+            _json(cfg_path, config)
+            train_links("inner_train", cfg_path, root / "whole", budget=_budget(), emit=lambda _: None)
+            stopped = []
+            with self.assertRaises(Cancelled):
+                train_links("inner_train", cfg_path, root / "cut", budget=_budget(lambda: bool(stopped)),
+                            emit=lambda e: stopped.append(e) if e["type"] == "training_checkpoint" else None)
+            _json(cfg_path, {**config, "resume": "cut/checkpoint-1"})
+            resumed = train_links("inner_train", cfg_path, root / "resumed", budget=_budget(), emit=lambda _: None)
+            self.assertEqual((resumed["start"], resumed["resumed_update"]), ("exact_resume", 1))
+            whole, again = (mx.load(str(root / run / "links" / "inner_planner.safetensors")) for run in ("whole", "resumed"))
+            self.assertTrue(all(mx.array_equal(whole[k], again[k]).item() for k in whole))
+            # Native training aborts on an invalid sample instead of the reference's skip-and-rescale.
+            _rows(root / "train.jsonl", [{"input_ids": [4, 2, 3], "loss_mask": [0, 0, 1]},
+                                         {"input_ids": [4, 2, -100], "loss_mask": [0, 0, 1]}])
+            _json(cfg_path, {**recipe, "updates": 1, "warmup_steps": 0, "batch_size": 2, "accumulation_steps": 1})
+            with self.assertRaisesRegex(ValueError, "vocabulary"):
+                train_links("inner_train", cfg_path, root / "invalid", budget=_budget(), emit=lambda _: None)
+            self.assertFalse((root / "invalid" / "links").exists())
+
+        self.run_training(body)
+
+    def test_outer_checkpoint_continuation_matches_uninterrupted_training(self):
+        import mlx.core as mx
+
+        from recursive_mlx.training.train_links import train_links
+
+        def body(root):
+            cfg_path = root / "config.json"
+            _rows(root / "train.jsonl", [{"question": q, "plan": "hello {", "refined_plan": "hello {", "answer": "hello {"}
+                                         for q in ("hello", "hello hello", "hello hello hello")])
+            config = {"bundle": "bundle/bundle.json", "dataset": "train.jsonl", "updates": 3, "rounds": 2,
+                      "max_latent_tokens": 2, "schedule": "constant", "warmup_steps": 0, "batch_size": 2,
+                      "max_length": 192, "learning_rate": 0.01, "checkpoint_every": 1}
+            _json(cfg_path, config)
+            train_links("outer_train", cfg_path, root / "whole", budget=_budget(), emit=lambda _: None)
+            stopped = []
+            with self.assertRaises(Cancelled):
+                train_links("outer_train", cfg_path, root / "cut", budget=_budget(lambda: bool(stopped)),
+                            emit=lambda e: stopped.append(e) if e["type"] == "training_checkpoint" else None)
+            _json(cfg_path, {**config, "resume": "cut/checkpoint-1"})
+            resumed = train_links("outer_train", cfg_path, root / "resumed", budget=_budget(), emit=lambda _: None)
+            self.assertEqual((resumed["start"], resumed["resumed_update"]), ("exact_resume", 1))
+            for edge in ("outer_12", "outer_23", "outer_31"):
+                whole, again = (mx.load(str(root / run / "links" / f"{edge}.safetensors")) for run in ("whole", "resumed"))
+                self.assertTrue(all(mx.array_equal(whole[k], again[k]).item() for k in whole), edge)
+
+        self.run_training(body)
 
 
 class LinkLifecycleTests(unittest.TestCase):
@@ -177,7 +358,8 @@ class LinkLifecycleTests(unittest.TestCase):
             manifest = json.loads(make_bundle(bundle).read_text())
             cfg_path = root / "config.json"
             base = {"bundle": "bundle/bundle.json", "dataset": "train.jsonl", "updates": 2,
-                    "checkpoint_every": 1, "max_length": 192, "learning_rate": 0.01}
+                    "checkpoint_every": 1, "max_length": 192, "learning_rate": 0.01,
+                    "schedule": "constant", "warmup_steps": 0}
             _rows(root / "train.jsonl", [{"input_ids": [i, 2, 3], "loss_mask": [0, 0, 1]} for i in (4, 5, 6)])
             inner = {**base, "role": "planner", "batch_size": 2, "accumulation_steps": 3}
             _json(cfg_path, inner)
@@ -244,7 +426,7 @@ class LinkLifecycleTests(unittest.TestCase):
             _rows(root / "train.jsonl", [{"question": "hello {", "plan": "hello {", "refined_plan": "hello {",
                                           "answer": "hello {"}])
             for rounds in (1, 2):
-                _json(cfg_path, {**base, "updates": 1, "rounds": rounds, "max_latent_tokens": 2,
+                _json(cfg_path, {**base, "updates": 1, "rounds": rounds, "max_latent_tokens": 2, "batch_size": 1,
                                  "supervise_final_only": False, "recompute": True})
                 out = root / f"outer-{rounds}"
                 report = train_links("outer_train", cfg_path, out, budget=_budget(), emit=lambda _: None)
