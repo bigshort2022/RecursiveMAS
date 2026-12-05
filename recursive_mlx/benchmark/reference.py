@@ -498,6 +498,18 @@ def cap_mps_allocations(torch, memory_budget_bytes):
     torch.mps.set_per_process_memory_fraction(fraction)
 
 
+def mps_memory(torch, mx):
+    """Current Torch-MPS tensor bytes and Metal bytes Torch holds, excluding MLX's own allocations.
+
+    The Metal driver total counts every allocation on the process's device, MLX's included, plus
+    Torch's pooled heaps; subtracting MLX's active and cached bytes leaves Torch's reservation.
+    """
+    torch.mps.synchronize()
+    mx.synchronize()
+    driver = torch.mps.driver_allocated_memory()
+    return torch.mps.current_allocated_memory(), max(0, driver - mx.get_active_memory() - mx.get_cache_memory())
+
+
 def load_reference(root, data, budget, *, device="cpu", memory_budget_bytes=None):
     """Load one verified bundle into the benchmark worker; return a batch-one callable."""
     budget.check()

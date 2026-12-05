@@ -251,9 +251,11 @@ def measure(request, budget, emit):
         runtime_hash = identity(identity_row["runtime"])
         observations = []
         torch_mps = None
-        mps_sampled = 0
+        mps_allocated = mps_reserved = 0
         if any(protocol.arms[name].backend == "torch-mps" for name in names):
             import torch as torch_mps
+
+            from .reference import mps_memory
         for trial in schedule:
             begin = time.monotonic()
             budget.check()
@@ -292,9 +294,9 @@ def measure(request, budget, emit):
             end_compute = time.monotonic()
             budget.check()
             if torch_mps is not None:
-                torch_mps.mps.synchronize()
-                mps_sampled = max(mps_sampled, torch_mps.mps.driver_allocated_memory())
-            if mx.get_peak_memory() + mps_sampled > request.memory_budget_bytes:
+                allocated, reserved = mps_memory(torch_mps, mx)
+                mps_allocated, mps_reserved = max(mps_allocated, allocated), max(mps_reserved, reserved)
+            if mx.get_peak_memory() + mps_reserved > request.memory_budget_bytes:
                 raise MemoryError("benchmark peak exceeds the declared budget")
             receipts.put(trial.id, {**result, "generation_run_id": generation_id})
             durable = time.monotonic()
@@ -321,7 +323,8 @@ def measure(request, budget, emit):
             if torch_mps is not None:
                 report["torch_mps_memory"] = {
                     "allocator_limit_bytes": request.memory_budget_bytes,
-                    "driver_bytes_sampled_max": mps_sampled, "scope": "sampled_after_each_trial_not_peak",
+                    "torch_allocated_bytes_sampled_max": mps_allocated,
+                    "torch_reserved_bytes_sampled_max": mps_reserved, "scope": "sampled_after_each_trial_not_peak",
                 }
             report["process_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
                 1 if platform.system() == "Darwin" else 1024

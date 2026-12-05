@@ -185,13 +185,32 @@ class ReferenceArmTests(unittest.TestCase):
 
         if not torch.backends.mps.is_available():
             self.skipTest("MPS is unavailable on this host")
+        import subprocess
+        import sys
+
+        # The MPS arm sets a process-wide allocator cap, so it runs in an owned child process.
+        probe = (
+            "import json, sys\n"
+            "from recursive_mas.contracts import Budget, Limits\n"
+            "from recursive_mlx.benchmark.reference import load_reference\n"
+            "from recursive_mlx.bundle import validate_bundle\n"
+            "path, question, date = sys.argv[1:]\n"
+            "data, root, _ = validate_bundle(path, schema=2)\n"
+            "limits = Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024)\n"
+            "run = load_reference(root, data, Budget(limits), device='mps', memory_budget_bytes=256 * 1024**2)\n"
+            "result = run(question, Budget(limits), chat_date=date, task='math')\n"
+            "print(json.dumps({k: result[k] for k in ('device', 'token_ids', 'retry_token_ids')}))\n"
+        )
         with tempfile.TemporaryDirectory() as tmp, accelerator_lease():
             admit(256 * 1024**2, 4 * 1024**3)
-            data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), stop_early=True), schema=2)
+            bundle = make_reference_bundle(Path(tmp), stop_early=True)
+            data, root, _ = validate_bundle(bundle, schema=2)
             limits = Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024)
             cpu = load_reference(root, data, Budget(limits))(_QUESTION, Budget(limits), chat_date=_DATE, task="math")
-            mps = load_reference(root, data, Budget(limits), device="mps", memory_budget_bytes=256 * 1024**2)(
-                _QUESTION, Budget(limits), chat_date=_DATE, task="math")
+            child = subprocess.run([sys.executable, "-c", probe, str(bundle), _QUESTION, _DATE],
+                                   capture_output=True, text=True, timeout=120)
+        self.assertEqual(child.returncode, 0, child.stderr[-2000:])
+        mps = json.loads(child.stdout.splitlines()[-1])
         self.assertEqual(mps["device"], "mps")
         self.assertEqual([cpu["token_ids"], cpu["retry_token_ids"]],
                          [mps["token_ids"], mps["retry_token_ids"]])
@@ -223,6 +242,36 @@ class ReferenceArmTests(unittest.TestCase):
         )
         child = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
         self.assertEqual(child.stdout.strip(), "refused True", child.stderr[-2000:])
+
+    def test_mps_memory_counts_torch_once_and_never_mlx_allocations(self):
+        import subprocess
+        import sys
+
+        import torch
+
+        if not torch.backends.mps.is_available():
+            self.skipTest("MPS is unavailable on this host")
+        probe = (
+            "import json, torch, mlx.core as mx\n"
+            "from recursive_mlx.benchmark.reference import mps_memory\n"
+            "MB = 1024**2\n"
+            "base = mps_memory(torch, mx)\n"
+            "tensor = torch.ones(8 * MB, dtype=torch.uint8, device='mps')\n"
+            "with_torch = mps_memory(torch, mx)\n"
+            "array = mx.ones((64 * MB,), dtype=mx.uint8); mx.eval(array)\n"
+            "with_mlx = mps_memory(torch, mx)\n"
+            "print(json.dumps([base, with_torch, with_mlx]))\n"
+        )
+        child = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
+        self.assertEqual(child.returncode, 0, child.stderr[-2000:])
+        base, with_torch, with_mlx = json.loads(child.stdout.splitlines()[-1])
+        mib = 1024**2
+        # An 8 MiB uint8 tensor is exactly 8 MiB of Torch tensor bytes, and Torch reserves at least that.
+        self.assertEqual(with_torch[0] - base[0], 8 * mib)
+        self.assertGreaterEqual(with_torch[1], with_torch[0])
+        # A 64 MiB MLX array changes neither Torch figure: MLX is not counted as Torch memory.
+        self.assertEqual(with_mlx[0], with_torch[0])
+        self.assertLess(abs(with_mlx[1] - with_torch[1]), mib)
 
     def test_boxed_output_skips_retry_and_context_is_not_truncated(self):
         from recursive_mlx.benchmark.reference import load_reference
