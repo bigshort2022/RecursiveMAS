@@ -158,11 +158,17 @@ def _matrix(body):
 
 def _equation(left, right):
     polynomial = sym.add(sym.Arithmetic(left).parse(), sym.Arithmetic(right).parse(), -1)
-    if not polynomial or polynomial.keys() == {()}:
+    monomials = {_variables(term) for term in polynomial} - {()}
+    if not monomials:
         raise _ParseFailure('unsupported')
-    # Only scalar rational rescaling preserves the explicitly supported real polynomial equation domain.
-    _, first = min(polynomial.items())
-    return 'equation', sym.key(sym.scale(polynomial, 1 / first))
+    lead = min(monomials)
+    coefficient = {tuple(f for f in term if f not in lead): value
+                   for term, value in polynomial.items() if _variables(term) == lead}
+    return 'equation', sym.key(sym.mul(polynomial, sym.inverse(coefficient)))
+
+
+def _variables(term):
+    return tuple(factor for factor in term if factor[0] not in ('i', r'\pi') and not factor[0].startswith('#'))
 
 
 def _answer(raw, kind=None):
@@ -246,6 +252,14 @@ def answer_kind(question):
     return kinds.pop() if len(kinds) == 1 else None
 
 
+def _unresolved(predicted, expected):
+    kinds = {predicted[0], expected[0]}
+    if kinds in ({'equation', 'scalar'}, {'intervals', 'membership'}):
+        return True
+    pair = predicted if predicted[0] == 'ordered' else expected
+    return pair[0] == 'ordered' and len(pair[1]) == 2 and bool(kinds & {'intervals', 'membership'})
+
+
 def score_math(prediction, gold, *, answer_kind=None):
     """Compare exact values in admitted domains; unknown syntax does not score.
 
@@ -254,6 +268,9 @@ def score_math(prediction, gold, *, answer_kind=None):
     A parenthesized pair or membership is an interval only when the question requests interval notation;
     a finite set contradicts that request and fails closed instead of changing either meaning.
     An equation compared with an untyped scalar is unsupported: x = 5 is neither confirmed nor refuted by 5.
+    Without that request, an interval or membership compared with an untyped open pair, or with each other,
+    is unsupported: (0, 2) may be a point or an interval, and x \\in [0, 2] names a variable [0, 2] lacks.
+    An equation is normalized only by an exactly invertible single-term coefficient; otherwise it is unsupported.
     """
     if answer_kind not in (None, SOLUTION_SET, INTERVAL):
         raise ValueError('unknown expected answer kind')
@@ -261,7 +278,7 @@ def score_math(prediction, gold, *, answer_kind=None):
     if answer_kind is None and gold_status == 'ok' and expected[0] == 'set':
         answer_kind = SOLUTION_SET
     prediction_status, predicted = _parse(prediction, lambda text: _answer(text, answer_kind))
-    if prediction_status == gold_status == 'ok' and {predicted[0], expected[0]} == {'equation', 'scalar'}:
+    if prediction_status == gold_status == 'ok' and _unresolved(predicted, expected):
         prediction_status = 'unsupported'
     return Score(prediction_status == gold_status == 'ok' and predicted == expected, prediction_status, gold_status)
 

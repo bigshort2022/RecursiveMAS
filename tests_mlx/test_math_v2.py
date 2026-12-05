@@ -37,7 +37,7 @@ class ScopedMathTests(unittest.TestCase):
             ('-1.2','-1.9'), ('41_8', '33'), ('41_8', '33_{10}'),
             (r'90^\circ', '90'), (r'\$2', '2'), (r'5\text{feet}', r'5\text{inches}'),
             (r'\text{Ada}', r'\text{Adam}'), ('(1,2)', '(2,1)'), ('1,2,3', '2,1,3'),
-            ('[1,2)', '(1,2)'), (r'(0,1)\cup(1,2)', '(0,2)'),
+            ('[1,2)', '[1,2]'), (r'(0,1)\cup(1,2)', '[0,2]'),
             (r'\{1,2\}', '(1,2)'), (r't\in[1,2)', r'x\in[1,2)'),
             ('x^2=4', 'x=2'), (r'\sqrt{2}', '1.41421356237'), ('1+i','1-i'),
             (r'\begin{pmatrix}1&2\\3&4\end{pmatrix}', r'\begin{pmatrix}1&3\\2&4\end{pmatrix}'),
@@ -147,11 +147,23 @@ class ScopedMathTests(unittest.TestCase):
             (r'(-\sqrt2, \sqrt3)', gold, False), (r'(-\sqrt3, 2)', gold, False),
             ('[-2,7]', r'x \in [-2,7]', True), ('(0, 1)', '(0, 1]', False), ('3', '3', True),
             ('(12,102)', '(12, 102)', True), ('(12,102)', '[12, 102]', False),
+            (r'(0,1]\cup[1,2)', '(0,2)', True), ('(0,2)', r'(0,1]\cup[1,2)', True),
+            (r'(0,1)\cup(1,2)', '(0,2)', False), ('[1,2)', '(1,2)', False),
         ], kind=INTERVAL)
-        # Without the question's request, a parenthesized pair stays an ordered pair and membership keeps its variable.
+        # Without the question's request, an open pair may be a point or an interval, and membership names a
+        # variable a bare interval lacks: comparing those notations is unresolved, in either direction.
+        for answer, expected in ((r'(0,1]\cup[1,2)', '(0,2)'), ('(0,2)', r'(0,1]\cup[1,2)'),
+                                 (r'x \in (-\sqrt{3}, \sqrt{3})', gold), (gold, r'x\in(-\sqrt3,\sqrt3)'),
+                                 ('[-2,7]', r'x \in [-2,7]'), (r'x \in [-2,7]', '[-2,7]'),
+                                 ('[1,2)', '(1,2)'), (r'(0,1)\cup(1,2)', '(0,2)')):
+            with self.subTest(answer=answer, gold=expected):
+                score = score_math_v2(answer, expected)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status),
+                                 (False, 'unsupported', 'ok'))
         self.assertScores([
-            (r'(-\sqrt3, \sqrt3)', gold, True), (r'x \in (-\sqrt{3}, \sqrt{3})', gold, False),
-            ('[-2,7]', r'x \in [-2,7]', False), ('(2, 1)', '(1, 2)', False),
+            (r'(-\sqrt3, \sqrt3)', gold, True), ('(2, 1)', '(1, 2)', False), ('(1, 2, 3)', '[1, 3]', False),
+            (r'[0,1]\cup[1,2]', '[0,2]', True), ('[0,2)', '[0,2]', False),
+            (r'x\in[0,2)', r'x \in [0, 2)', True), (r'x\in[0,2)', r'x\in[0,2]', False),
         ])
         for answer in ('(1, 2, 3)', '(2, 1)'):
             with self.subTest(answer=answer):
@@ -194,7 +206,7 @@ class ScopedMathTests(unittest.TestCase):
             (r'\$2.50', r'\$\frac52', True), (r'\$3', r'\$4', False),
             ('2,500', '2500', True), (r'\$32,\!348', r'\$32348', True), ('1,000,000', '10^6', True),
             ('2,500', '2, 500', False), ('3, 5, 7', '3,5,7', True),
-            (r'(2,12) \cup (12,102)', r'(2, 12)\cup(12, 102)', True), (r'(2,12) \cup (12,102)', '(2, 102)', False),
+            (r'(2,12) \cup (12,102)', r'(2, 12)\cup(12, 102)', True), (r'(2,12) \cup (12,102)', '(2, 102]', False),
         ])
         # Trailing arithmetic is not the marker's or function's operand, so it is refused, never merged.
         for answer, gold in ((r'\cot 1 + 1', r'\cot 2'), (r'\cot(1) \cdot 2', r'\cot 2'), (r'\cot 2x', r'\cot(2x)'),
@@ -251,6 +263,21 @@ class ScopedMathTests(unittest.TestCase):
             ('x*y', 'y*x', True), ('2*x*y', 'x*y+x*y', True), ('x*y', 'x*x', False),
             ('x=5', 'x = 5', True), ('2x-12=0', 'x=6', True), ('x=5', 'x=6', False), ('5', '10/2', True),
         ])
+
+    def test_equations_normalize_only_by_an_exactly_invertible_coefficient(self):
+        # Hand-solved roots: sqrt2 x = 2 has the root sqrt2; sqrt3 y = x is y = (sqrt3/3) x; pi x = 2 pi has the
+        # root 2; i x = 1 has the root -i. A two-term coefficient such as (1 + sqrt2) is not normalized.
+        self.assertScores([
+            (r'\sqrt2 x=2', r'x=\sqrt2', True), (r'x=\sqrt2', r'\sqrt2 x=2', True), (r'\sqrt2 x=2', 'x=2', False),
+            (r'\sqrt{3}y=x', r'y=\frac{\sqrt3}{3}x', True), (r'\sqrt{3}y=x', r'y=\sqrt3 x', False),
+            ('2x=10', 'x=5', True), ('3y=6x', 'y=2x', True), ('2x=10', 'x=4', False),
+            (r'\pi x=2\pi', 'x=2', True), (r'\pi x=2', r'x=\frac{2}{\pi}', True), (r'\pi x=2', 'x=2', False),
+            ('i*x=1', 'x=-i', True), ('i*x=1', 'x=i', False),
+        ])
+        prediction = score_math_v2(r'(1+\sqrt2)x=1', r'x=\sqrt2-1')
+        self.assertEqual((prediction.correct, prediction.prediction_status, prediction.gold_status),
+                         (False, 'unsupported', 'ok'))
+        self.assertEqual(score_math_v2(r'x=\sqrt2-1', r'(1+\sqrt2)x=1').gold_status, 'unsupported')
 
     def test_v1_remains_scalar_only(self):
         verdict = metrics.score_math(r'\frac34', '3/4')

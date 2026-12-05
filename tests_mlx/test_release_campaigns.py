@@ -255,6 +255,22 @@ class ReleaseCampaignTests(unittest.TestCase):
             self.assertTrue(grade("test", r"\boxed{x \in (-3, 3)}").correct)
             self.assertFalse(grade("test", r"\boxed{[-3, 3]}").correct)
             self.assertEqual(grade("test", r"\boxed{(-3, 3)}").gold_status, "ok")
+            # Without the request, the same open-pair gold may be a point: interval answers stay unresolved.
+            untyped, untyped_protocol = root / "untyped.json", root / "untyped-protocol.json"
+            untyped.write_text(json.dumps([{"id": "warmup", "question": "1+1?"},
+                                           {"id": "test", "question": "Find the ordered coordinates of the vertex."}]))
+            _protocol(untyped, untyped_protocol, comparison="kv", arms=arms)
+            untyped_plan = root / "untyped-plan.json"
+            frozen = _cli(self, "freeze-evaluation", "--protocol", untyped_protocol, "--gold", gold,
+                          "--output", untyped_plan, "--policy", "strict-math-v2")
+            self.assertEqual(frozen["answer_kinds"], {})
+            _, grade, _ = evaluation_inputs(load_protocol(untyped_protocol), gold, untyped_plan)
+            for answer in (r"\boxed{x \in (-3, 3)}", r"\boxed{(-3, 0]\cup[0, 3)}"):
+                with self.subTest(answer=answer):
+                    score = grade("test", answer)
+                    self.assertEqual((score.correct, score.prediction_status), (False, "unsupported"))
+            self.assertTrue(grade("test", r"\boxed{(-3, 3)}").correct)
+            self.assertEqual(grade("test", r"\boxed{(3, -3)}").prediction_status, "ok")
 
     def test_tied_head_float_exception_keeps_exact_artifact_coverage(self):
         from test_quantization import admitted_cpu

@@ -317,6 +317,70 @@ class NativeStyleTests(unittest.TestCase):
                         self.assertEqual((last["role"], last["output_tokens"]), (retry_role, len(retried)))
                     _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
 
+    def test_open_tool_tag_replay_beyond_six_chunks_is_a_valid_benchmark_result(self):
+        """Oracle: inference_mas_deliberation.py:1013-1019 starts a new chunk while a tool tag is unclosed, with no
+        tool round, until max_tokens; each chunk consumes at least its EOS, so chunks never exceed max_tokens."""
+        import mlx.core as mx
+        from types import SimpleNamespace
+
+        from recursive_mas.catalog import style_topology
+        from recursive_mlx.benchmark.measure import _arm_result, _work
+        from recursive_mlx.runner import execute_sample
+
+        class Tokenizer:
+            eos_token_id = 0
+
+            def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, enable_thinking):
+                return [2, 3] if tokenize else "<" + messages[1]["content"] + ">"
+
+            def encode(self, text, *, add_special_tokens=True):
+                return [4 if text.startswith("<") else 5]
+
+            def decode(self, tokens, *, skip_special_tokens):
+                return "".join({7: "<python> x=", 4: "42", 5: "}"}.get(token, "") for token in tokens)
+
+        class Model:
+            width = 1
+
+            def __init__(self, script=()):
+                self.tokenizer, self.script = Tokenizer(), list(script)
+
+            def embed(self, token_ids):
+                return mx.array(token_ids, dtype=mx.float32)[None, :, None]
+
+            def hidden(self, embeds):
+                return mx.cumsum(embeds, axis=1)
+
+            def logits(self, hidden):
+                return mx.eye(8)[self.script.pop(0)].reshape(1, 1, 8)
+
+        class Link:
+            proj1 = SimpleNamespace(weight=mx.array(1.0))
+
+            def __call__(self, x):
+                return x
+
+        limits = Limits(rounds=1, latent_steps=2, max_tokens=16)
+        arm = SimpleNamespace(backend="mlx", cache="uncached", compile_selection=False, chunk_size=None,
+                              solver_only=False)
+        names, edges = style_topology("deliberation")
+        with mx.stream(mx.cpu):
+            roles = {"reflector": Model(), "toolcaller": Model([7, 0] * 8 + [4, 5, 0])}
+            result = execute_sample(roles, dict.fromkeys(names, Link()), dict.fromkeys(edges, Link()), "Question",
+                                    Budget(limits), style="deliberation", task="math", frozen_results=[])
+        decode = [s for s in result["stages"] if s["phase"] == "decode" and s["role"] == "toolcaller"]
+        self.assertEqual((len(decode), [s["output_tokens"] for s in decode]), (8, [2] * 8))
+        self.assertEqual((result["token_ids"], result["retry_token_ids"]), ([7, 0] * 8, [4, 5, 0]))
+        frozen = SimpleNamespace(arms={"candidate": arm}, limits=limits, style="deliberation")
+        _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
+        self.assertEqual(_work(result)["completed_output_tokens"], 19)
+        over = SimpleNamespace(arms={"candidate": arm}, limits=replace(limits, max_tokens=7), style="deliberation")
+        none = {**result, "stages": [s for s in result["stages"] if s not in decode]}
+        for protocol, receipt in ((over, result), (frozen, none)):
+            with self.subTest(max_tokens=protocol.limits.max_tokens, stages=len(receipt["stages"])):
+                with self.assertRaisesRegex(ValueError, "invalid number of style decode stages"):
+                    _arm_result(protocol, SimpleNamespace(arm="candidate"), receipt)
+
     def test_native_tool_tag_window_follows_reference_and_reencodes_frozen_assistant_prefix(self):
         import mlx.core as mx
 

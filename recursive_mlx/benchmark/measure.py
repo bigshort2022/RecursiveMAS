@@ -97,10 +97,10 @@ def _arm_result(protocol, trial, result):
             if index < limits.rounds:
                 expected_stages.append((final, index))
         if protocol.style != "mixture":
-            # Replay can start a fresh decode chunk after each frozen result.
+            # Replay starts a fresh decode chunk after a frozen result or an open tool tag; each consumes a token.
             decode_chunks = sum(s.get("phase") == "decode" and s.get("role") != retry_role
                                 for s in result.get("stages", ()))
-            if not 1 <= decode_chunks <= (6 if protocol.style == "deliberation" else 1):
+            if not 1 <= decode_chunks <= (limits.max_tokens if protocol.style == "deliberation" else 1):
                 raise ValueError("benchmark has an invalid number of style decode stages")
             expected_stages.extend([(final, limits.rounds)] * decode_chunks)
         if result.get("style") != protocol.style:
