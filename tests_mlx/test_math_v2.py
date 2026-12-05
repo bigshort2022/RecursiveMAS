@@ -1,6 +1,7 @@
 import unittest
 
 from recursive_mas import metrics
+from recursive_mas.metrics_v2 import SOLUTION_SET, answer_kind
 from recursive_mas.metrics_v2 import score_math as score_math_v2
 
 
@@ -58,6 +59,82 @@ class ScopedMathTests(unittest.TestCase):
                 score = self.score(answer, '1')
                 self.assertFalse(score.correct)
                 self.assertNotEqual(score.prediction_status, 'ok')
+
+    def assertScores(self, cases, *, kind=None):
+        for answer, gold, correct in cases:
+            with self.subTest(answer=answer, gold=gold, kind=kind):
+                score = score_math_v2(answer, gold, answer_kind=kind)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status), (correct, 'ok', 'ok'))
+
+    def test_mixed_numbers_mean_whole_plus_fraction_in_every_spelling_and_container(self):
+        # TeX mixed numbers: a whole part followed by a proper fraction, e.g. 2 1/2 = 5/2; signs apply to the whole.
+        self.assertScores([
+            (r'2\frac12', '5/2', True), (r'2\frac12', '1', False),
+            (r'2\dfrac{1}{2}', '2.5', True), (r'2\tfrac12', '5/2', True), (r'2\tfrac12', '1', False),
+            (r'137 \frac{1}{2}', '275/2', True), (r'1\frac{4}{5}', '9/5', True),
+            (r'-2\frac12', '-5/2', True), (r'-2\frac12', '-3/2', False), (r'+3\frac14', '13/4', True),
+            (r'1 - 2\frac12', '-3/2', True),
+            (r'\{2\frac12, 1\}', r'\{1, 5/2\}', True), (r'\{2\frac12\}', r'\{1\}', False),
+            (r'(1\frac12, 2)', '(3/2, 2)', True), (r'[1\frac12, 2)', '[1.5, 2)', True),
+            (r'\begin{pmatrix}2\frac12&1\end{pmatrix}', r'\begin{pmatrix}5/2&1\end{pmatrix}', True),
+            (r'2\frac12\text{ inches}', r'2.5\text{ inches}', True),
+            # Explicit multiplication is never read as a mixed number.
+            (r'2\cdot\frac12', '1', True), (r'2\times\frac12', '1', True), (r'2*\frac12', '1', True),
+            (r'2(\frac12)', '1', True), (r'2\cdot\frac12', '5/2', False),
+            (r'x\frac12', 'x/2', True),
+        ])
+        for answer in (r'2\frac32', r'2\frac{x}{3}', r'2\frac{\sqrt2}{2}', r'2\frac12^2', r'1.5\frac12',
+                       r'2\frac{1+1}{3}', r'2\frac{0}{3}', r'2\frac{1}{0}'):
+            with self.subTest(answer=answer):
+                score = score_math_v2(answer, '5/2')
+                self.assertFalse(score.correct)
+                self.assertNotEqual(score.prediction_status, 'ok')
+
+    def test_solution_sets_are_unordered_only_when_gold_or_question_declares_them(self):
+        self.assertScores([
+            # Explicit set golds, including plus/minus, accept a bare enumeration of exactly the same set.
+            (r'1+\sqrt5, 1-\sqrt5', r'1\pm\sqrt5', True), (r'1-\sqrt{19}, 1+\sqrt{19}', r'1 \pm \sqrt{19}', True),
+            (r'1+\sqrt5', r'1\pm\sqrt5', False), (r'1+\sqrt5, 1-\sqrt5, 2', r'1\pm\sqrt5', False),
+            (r'1+\sqrt5, 1+\sqrt5', r'1\pm\sqrt5', False), ('2, 1', r'\{1,2\}', True),
+            ('(2, 1)', r'\{1,2\}', False),
+            # Without set evidence, a bare list keeps its order, as do coordinates and sequences.
+            ('3, -2', '-2, 3', False), ('(3, -2)', '(-2, 3)', False), (r'\{3, -2\}', '-2, 3', False),
+        ])
+        self.assertScores([
+            ('3, -2', '-2, 3', True), ('-2, 3', '-2, 3', True), (r'\{3,-2\}', '-2, 3', True),
+            ('-2', '-2, 3', False), ('-2, 3, 4', '-2, 3', False), ('3, 3, -2', '-2, 3', False),
+            ('(3, -2)', '-2, 3', False), ('(-2, 3)', '-2, 3', False), ('[-2, 3]', '-2, 3', False),
+            ('1', '1', True), ('1, 2', '1', False),
+        ], kind=SOLUTION_SET)
+        with self.assertRaises(ValueError):
+            score_math_v2('1', '1', answer_kind='ordered_list')
+
+    def test_answer_kind_comes_only_from_explicit_question_wording(self):
+        # Wording of the pinned MATH-500 (HuggingFaceH4/MATH-500@6e4ed1a) questions with comma or plus/minus golds.
+        declared = ('$  Enter all such integers, separated by commas.', '\\]Enter the real roots, separated by commas.',
+                    '\\]Enter all the solutions, separated by commas.',
+                    '\\]Enter all the integer roots, separated by commas.',
+                    'Enter all the possible values, separated by commas.')
+        for question in declared:
+            with self.subTest(question=question):
+                self.assertEqual(answer_kind(f'Solve it. {question}'), SOLUTION_SET)
+        for question in ('Find the roots of $(x - 3)^3 + (x -7)^3 = (2x - 10)^3.$',
+                         'Enter the ordered pair $(a,b).$', 'Enter the values of $a$ and $b$, separated by commas.',
+                         'Enter your answer as an interval.', 'Find all solutions to $x^2 = 4$.'):
+            with self.subTest(question=question):
+                self.assertIsNone(answer_kind(question))
+
+    def test_lossless_unit_spellings_keep_their_quantity(self):
+        self.assertScores([
+            (r'30^{\circ}', r'30^\circ', True), (r'30^{ \circ }', r'30\text{ degrees}', True),
+            ('30°', r'30^\circ', True), (r'\frac{270}{7}^\circ', r'\frac{270}7\text{ degrees}', True),
+            (r'30^{\circ}', '30', False), (r'30^{\circ}', r'60^\circ', False),
+            (r'30^{\circ}', r'30\text{ inches}', False),
+            # Percent is exact x/100, never the bare number.
+            (r'12\%', '3/25', True), (r'12\%', '0.12', True), ('12%', r'\frac{3}{25}', True),
+            (r'\boxed{12.5\%}', '1/8', True), (r'12\%', '12', False), (r'12\%', '13/100', False),
+            (r'12\%', r'12^\circ', False),
+        ])
 
     def test_v1_remains_scalar_only(self):
         verdict = metrics.score_math(r'\frac34', '3/4')

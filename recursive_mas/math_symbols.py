@@ -170,6 +170,16 @@ class Arithmetic:
             self.tokens[self.pos] = token[1:]
         return constant(int(token[0]))
 
+    def mixed(self, whole, depth):
+        """TeX mixed number: an integer immediately followed by a proper fraction of integer literals."""
+        self.take()
+        start = self.pos
+        part = mul(self.fraction_argument(depth), inverse(self.fraction_argument(depth)))
+        literal = all(t.isdecimal() or t in '{}' for t in self.tokens[start:self.pos])
+        if not whole.isdecimal() or not literal or self.token == '^' or not 0 < rational(part) < 1:
+            raise _ParseFailure('ambiguous')
+        return constant(int(whole) + rational(part))
+
     def signed(self, depth):
         if depth > _MAX_DEPTH:
             raise _ParseFailure('limit_exceeded')
@@ -178,7 +188,8 @@ class Arithmetic:
             self.take()
             return scale(self.signed(depth + 1), -1 if token == '-' else 1)
         if _NUMERAL.fullmatch(token):
-            value = constant(_number(self.take()))
+            numeral = self.take()
+            value = self.mixed(numeral, depth) if self.token == r'\frac' else constant(_number(numeral))
         elif token == '(':
             value = self.group('(', ')', depth)
         elif token == r'\frac':

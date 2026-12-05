@@ -48,6 +48,8 @@ def parser():
     benchmark = sub.add_parser("benchmark", help="Measure a frozen, bounded local cache comparison.")
     benchmark.add_argument("--protocol", type=Path, required=True)
     benchmark.add_argument("--cold-trial", help="Run one fresh-process trial as index:arm.")
+    benchmark.add_argument("--evaluation-plan", type=Path,
+                           help="Bind a previously frozen evaluation plan into these receipts before inference.")
     qualify = sub.add_parser("qualify", help="Score existing benchmark receipts without model execution.")
     qualify.add_argument("--protocol", type=Path, required=True)
     qualify.add_argument("--reports", type=Path, required=True)
@@ -236,6 +238,7 @@ def main(argv=None):
                                         max_tokens=args.max_tokens, max_context=args.max_context,
                                         max_samples=args.max_samples, timeout_s=args.timeout_s),
                     config=str(args.protocol), output=str(args.output), benchmark_trial=getattr(args, "cold_trial", None),
+                    evaluation_plan=str(args.evaluation_plan) if getattr(args, "evaluation_plan", None) else None,
                     soak_arm=getattr(args, "arm", "candidate"), soak_duration_s=getattr(args, "duration_s", 1800),
                     soak_trial_limit=getattr(args, "trial_limit", 10000),
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,

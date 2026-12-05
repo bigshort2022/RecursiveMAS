@@ -214,6 +214,7 @@ class RunRequest:
     replicate: str = "default"
     choice_prompt: str = "standard"
     benchmark_trial: str | None = None
+    evaluation_plan: str | None = None
 
     batch_size: int = 1
     prefix_bytes: int = 0
@@ -296,6 +297,10 @@ class RunRequest:
             or type(self.soak_trial_limit) is not int or not 1 <= self.soak_trial_limit <= 100000
         ):
             raise ValueError("soak requires a bounded arm, duration and trial cap")
+        if self.evaluation_plan is not None and (
+            self.operation != "benchmark" or not isinstance(self.evaluation_plan, str) or not self.evaluation_plan
+        ):
+            raise ValueError("an evaluation plan binds only benchmark generation")
         if self.dry_run and self.operation != "infer":
             raise ValueError("dry-run is only supported for inference preflight")
         if self.operation == "convert" and not self.config:

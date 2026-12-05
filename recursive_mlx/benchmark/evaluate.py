@@ -36,7 +36,7 @@ def _completed_operation(root, protocol, phase, run_hash, trial_count, wall_floo
     return evidence
 
 
-def _read_arm(root, protocol, phase, *, samples, bundles, comparison):
+def _read_arm(root, protocol, phase, *, samples, bundles, comparison, plan_id):
     report_path = root / "trials.json"
     if not report_path.is_file():
         return {}, None
@@ -52,13 +52,15 @@ def _read_arm(root, protocol, phase, *, samples, bundles, comparison):
             or data.get("phase") != phase or run_id.get("phase") != phase
             or data.get("synthetic") is not protocol.synthetic):
         raise ValueError("benchmark identity mismatch")
+    if run_id.get("evaluation_plan_id") != plan_id:
+        raise ValueError("benchmark receipts were not bound to this evaluation plan before inference")
     expected = {t.id: t for t in protocol.schedule(None if phase == "warm" else phase)}
     observed, summary = {}, None
     if protocol.schema == 2:
         names = tuple(protocol.arms) if phase == "warm" else (next(iter(expected.values())).arm,)
         runtime, host = run_id.get("runtime"), run_id.get("host")
         if (not isinstance(runtime, dict) or not isinstance(host, dict)
-                or run_id != _run_identity(protocol, phase, names, runtime, host)
+                or run_id != _run_identity(protocol, phase, names, runtime, host, plan_id)
                 or type(data.get("schema")) is not int or data["schema"] != 2):
             raise ValueError("benchmark v2 execution identity mismatch")
         if data.get("comparison") != (comparison if phase == "warm" else None):
@@ -150,6 +152,10 @@ def _scorer(task, policy=metrics.STRICT_POLICY):
     return metrics_v2.score_math
 
 
+def _quality_prompts(protocol):
+    return dict.fromkeys(x for block in protocol.warm_blocks for x in block)
+
+
 def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
     """Read gold for every quality prompt; refuse answers the task's strict scorer cannot parse."""
     path = Path(gold_path)
@@ -158,7 +164,7 @@ def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
         raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
     scorer = _scorer(protocol.task, policy)
     invalid = {}
-    for sample in dict.fromkeys(x for block in protocol.warm_blocks for x in block):
+    for sample in _quality_prompts(protocol):
         status = scorer(None, gold[sample]).gold_status if sample in gold else "missing"
         if status != "ok":
             invalid[sample] = status
@@ -169,9 +175,11 @@ def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
     return gold
 
 
-def _evaluation_binding(protocol, gold, policy):
+def _evaluation_binding(protocol, gold_hash, policy):
     _scorer(protocol.task, policy)
     evaluator_hash = sha256(metrics.__file__)
+    binding = {"schema": 1, "protocol_id": protocol.id, "task": protocol.task,
+               "gold_hash": gold_hash, "evaluator_policy": policy}
     if policy != metrics.STRICT_POLICY:
         if protocol.schema != 2:
             raise ValueError("extended math scoring requires a schema 2 benchmark")
@@ -183,8 +191,12 @@ def _evaluation_binding(protocol, gold, policy):
             "domains": sha256(metrics_v2.__file__),
             "arithmetic": sha256(math_symbols.__file__),
         })
-    return {"schema": 1, "protocol_id": protocol.id, "task": protocol.task,
-            "gold_hash": identity(gold), "evaluator_policy": policy, "evaluator_hash": evaluator_hash}
+        questions = {row["id"]: row["question"] for row in read_samples(protocol.input, Budget(protocol.limits))}
+        if not _quality_prompts(protocol).keys() <= questions.keys():
+            raise ValueError("a planned benchmark ID is absent from the frozen input")
+        binding["answer_kinds"] = {sample: kind for sample in _quality_prompts(protocol)
+                                   if (kind := metrics_v2.answer_kind(questions[sample]))}
+    return binding | {"evaluator_hash": evaluator_hash}
 
 
 def freeze_evaluation(protocol_path, gold_path, output, *, policy):
@@ -196,7 +208,7 @@ def freeze_evaluation(protocol_path, gold_path, output, *, policy):
             or any(destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values())):
         raise ValueError("evaluation plan must be separate from frozen inputs")
     gold = load_gold(gold_path, protocol, policy=policy)
-    binding = _evaluation_binding(protocol, gold, policy)
+    binding = _evaluation_binding(protocol, identity(gold), policy)
     if output.exists() or output.is_symlink():
         raise ValueError("evaluation plan output must be new")
     private_directory(output.parent)
@@ -204,18 +216,28 @@ def freeze_evaluation(protocol_path, gold_path, output, *, policy):
     return binding
 
 
-def evaluation_inputs(protocol, gold_path, plan_path=None):
-    plan = _json(Path(plan_path), 1024**2, object_pairs_hook=_unique) if plan_path is not None else None
-    if plan_path is not None and (
-        type(plan) is not dict or not isinstance(plan.get("evaluator_policy"), str)
-    ):
+def frozen_plan(protocol, plan_path):
+    """Check a predeclared plan against the protocol, frozen questions and scorer code; gold is checked on use."""
+    plan = _json(Path(plan_path), 1024**2, object_pairs_hook=_unique)
+    if (type(plan) is not dict or type(plan.get("schema")) is not int
+            or not isinstance(plan.get("evaluator_policy"), str) or not isinstance(plan.get("gold_hash"), str)):
         raise ValueError("invalid frozen evaluation plan")
+    if plan != _evaluation_binding(protocol, plan["gold_hash"], plan["evaluator_policy"]):
+        raise ValueError("evaluation plan does not match protocol, gold or evaluator")
+    return plan
+
+
+def evaluation_inputs(protocol, gold_path, plan_path=None):
+    plan = frozen_plan(protocol, plan_path) if plan_path is not None else None
     policy = metrics.STRICT_POLICY if plan is None else plan["evaluator_policy"]
     gold = load_gold(gold_path, protocol, policy=policy)
-    binding = _evaluation_binding(protocol, gold, policy)
-    if plan is not None and (type(plan.get("schema")) is not int or binding != plan):
+    if plan is not None and plan["gold_hash"] != identity(gold):
         raise ValueError("evaluation plan does not match protocol, gold or evaluator")
-    return gold, _scorer(protocol.task, policy), binding
+    binding = plan if plan is not None else _evaluation_binding(protocol, identity(gold), policy)
+    scorer, kinds = _scorer(protocol.task, policy), binding.get("answer_kinds")
+    if kinds is None:
+        return gold, lambda sample, text: scorer(text, gold[sample]), binding
+    return gold, lambda sample, text: scorer(text, gold[sample], answer_kind=kinds.get(sample)), binding
 
 
 def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None):
@@ -230,6 +252,7 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
             ))):
         raise ValueError("evaluation destination must be separate from inputs")
     gold, evaluator, evaluator_binding = evaluation_inputs(protocol, gold_path, evaluation_plan)
+    plan_id = identity(evaluator_binding) if evaluation_plan is not None else None
     samples, bundles, comparison = None, None, None
     if protocol.schema == 2:
         samples = {row["id"]: row for row in read_samples(protocol.input, Budget(protocol.limits))}
@@ -237,7 +260,7 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
             raise ValueError("a planned benchmark ID is absent from the frozen input")
         bundles = load_bundles(protocol, protocol.arms)
         comparison = describe_comparison(protocol, bundles)
-    validation = {"samples": samples, "bundles": bundles, "comparison": comparison}
+    validation = {"samples": samples, "bundles": bundles, "comparison": comparison, "plan_id": plan_id}
     observed, warm_summary = _read_arm(reports / "warm", protocol, "warm", **validation)
     runtime_anchor = warm_summary
     has_warm_timing = protocol.schema == 1 or (warm_summary is not None and warm_summary["operation"] is not None)
@@ -251,7 +274,7 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
             for arm, decisions in (("baseline", baseline), ("candidate", candidate)):
                 match = observed.get(f"warm:{block}:{pos}:{arm}")
                 result = match[1] if match else None
-                parsed = evaluator(result.get("text") or "", gold[sample]) if result else None
+                parsed = evaluator(sample, result.get("text") or "") if result else None
                 verdict = parsed.correct if parsed else None
                 decisions[sample] = verdict
                 pair.append(match[0]["resident_seconds"] if match and has_warm_timing else None)
@@ -330,8 +353,8 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
         "release_evidence": {"resource_soak": "not_established", "training": "not_established"},
         "cpp": "not_compared_no_residual_dispatch_evidence",
     }
-    if evaluation_plan is not None:
-        result["evaluation_plan_id"] = identity(evaluator_binding)
+    if plan_id is not None:
+        result["evaluation_plan_id"] = plan_id
         result["evaluator_policy"] = evaluator_binding["evaluator_policy"]
     if protocol.schema == 2:
         if result["timing"]["status"] == "pass" and (

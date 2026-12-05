@@ -3,14 +3,18 @@ from fractions import Fraction
 import re
 
 from . import math_symbols as sym
-from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, _ParseFailure, _score
+from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, _ParseFailure, _parse, _score
 
 POLICY = 'strict-math-v2'
+SOLUTION_SET = 'solution_set'
 _WORDS = re.compile(r'[A-Za-z]+(?: [A-Za-z]+){0,5}|\([A-Z]\)')
 _TEXT = re.compile(r'\\(?:text|mbox)\{([^{}]{1,64})\}')
 _UNIT_TAIL = re.compile(r'\\(?:text|mbox)\{([^{}]{1,40})\}(?:\^(?:([23])|\{([23])\}))?\s*$')
 _RADIX = re.compile(r'([+-]?[0-9]+)_\{?([0-9]{1,2})\}?')
-_MIXED = re.compile(r'([+-]?[0-9]+)\s*(\\(?:[dt]?frac)\{[0-9]+\}\{[0-9]+\})')
+_DEGREE = re.compile(r'\^\s*(?:\\circ|\{\s*\\circ\s*\})\s*$')
+_PERCENT = re.compile(r'\s*\\?%\s*$')
+_ENUMERATION = re.compile(r'\bEnter\s+(?:all\s+(?:the\s+)?|the\s+)?(?:[a-z]+\s+){0,2}'
+                          r'(?:solutions|roots|values|integers|zeros),\s+separated\s+by\s+commas\b')
 _ARRAY = re.compile(r'\\begin\{(p?matrix|bmatrix|Bmatrix)\}(.+)\\end\{\1\}', re.DOTALL)
 _MEMBERSHIP = re.compile(r'([A-Za-z])\s*\\in(?![A-Za-z])\s*(.+)', re.DOTALL)
 _PAIR_LIMIT = 24
@@ -54,20 +58,10 @@ def _parts(text, separator):
 def _format(text):
     text = re.sub(r'\\(?:left|right)(?=\s*[()\[\]])\s*', '', text)
     text = re.sub(r'(?<=,)[ \t]*\\![ \t]*(?=\d{3}(?:\D|$))', '', text)
-    return text.replace('π', r'\pi ').replace('±', r'\pm')
-
-def _value(text):
-    if mixed := _MIXED.fullmatch(text):
-        whole, fractional = mixed.groups()
-        part = sym.rational(sym.Arithmetic(fractional).parse())
-        if not 0 < part < 1:
-            raise _ParseFailure('malformed')
-        return sym.constant(int(whole) - part if whole.startswith('-') else int(whole) + part)
-    return sym.Arithmetic(text).parse()
-
+    return text.replace('π', r'\pi ').replace('±', r'\pm').replace('°', r'^\circ')
 
 def _scalar(text):
-    return 'scalar', sym.key(_value(text))
+    return 'scalar', sym.key(sym.Arithmetic(text).parse())
 
 
 def _encloses(text):
@@ -152,7 +146,7 @@ def _matrix(body):
 
 
 def _equation(left, right):
-    polynomial = sym.add(_value(left), _value(right), -1)
+    polynomial = sym.add(sym.Arithmetic(left).parse(), sym.Arithmetic(right).parse(), -1)
     if not polynomial or polynomial.keys() == {()}:
         raise _ParseFailure('unsupported')
     # Only scalar rational rescaling preserves the explicitly supported real polynomial equation domain.
@@ -160,7 +154,7 @@ def _equation(left, right):
     return 'equation', sym.key(sym.scale(polynomial, 1 / first))
 
 
-def _answer(raw):
+def _answer(raw, enumeration=False):
     text = _format(raw)
     if len(text) > _MAX_EXPRESSION:
         raise _ParseFailure('limit_exceeded')
@@ -195,8 +189,10 @@ def _answer(raw):
         return 'text', text
     if text.startswith(r'\$'):
         return 'quantity', 'USD', 1, _scalar(text[2:])
-    if text.endswith(r'^\circ'):
-        return 'quantity', 'degree', 1, _scalar(text[:-6])
+    if percent := _PERCENT.search(text):
+        return 'scalar', sym.key(sym.scale(sym.Arithmetic(text[:percent.start()]).parse(), Fraction(1, 100)))
+    if degree := _DEGREE.search(text):
+        return 'quantity', 'degree', 1, _scalar(text[:degree.start()])
     if unit := _UNIT_TAIL.search(text):
         name = ' '.join(unit[1].lower().split())
         if name not in _UNITS:
@@ -218,13 +214,29 @@ def _answer(raw):
     if ',' in text and not re.fullmatch(r'[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?', text):
         items = _parts(text, ',')
         if len(items) > 1:
-            return 'list', tuple(map(_scalar, items))
+            values = tuple(map(_scalar, items))
+            if enumeration and len(set(values)) == len(values):
+                return 'set', frozenset(values)
+            return 'list', values
     return _scalar(text)
 
 
-def score_math(prediction, gold):
-    """Compare exact values in admitted domains; unknown syntax does not score."""
-    return _score(prediction, gold, _answer, gsm_gold=True)
+def answer_kind(question):
+    """Expected-answer kind stated by the frozen question itself, never inferred from any answer."""
+    return SOLUTION_SET if _ENUMERATION.search(question) else None
+
+
+def score_math(prediction, gold, *, answer_kind=None):
+    """Compare exact values in admitted domains; unknown syntax does not score.
+
+    A bare comma enumeration is a solution set only when the frozen question declares one
+    or the gold is itself an explicit set; otherwise it remains an ordered sequence.
+    """
+    if answer_kind not in (None, SOLUTION_SET):
+        raise ValueError('unknown expected answer kind')
+    gold_status, expected = _parse(gold, _answer, gsm_gold=True)
+    enumeration = answer_kind == SOLUTION_SET or gold_status == 'ok' and expected[0] == 'set'
+    return _score(prediction, gold, lambda text: _answer(text, enumeration), gsm_gold=True)
 
 
 def classify_gold(gold):

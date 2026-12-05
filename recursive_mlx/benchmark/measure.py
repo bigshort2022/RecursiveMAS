@@ -38,7 +38,7 @@ def _residency(protocol, bundles, names):
             "admitted_floor_bytes": total, "allocator_cache_limit_bytes": 0}
 
 
-def _run_identity(protocol, phase, names, runtime, host=None):
+def _run_identity(protocol, phase, names, runtime, host=None, evaluation_plan_id=None):
     result = {
         "schema": 2 if protocol.schema == 1 else 3,
         "protocol_id": protocol.id, "phase": phase, "limits": asdict(protocol.limits),
@@ -49,6 +49,8 @@ def _run_identity(protocol, phase, names, runtime, host=None):
         result["bundle_id"] = protocol.bundle_id
     else:
         result.update(arms={name: protocol.arms[name].id for name in names}, host=host)
+    if evaluation_plan_id is not None:
+        result["evaluation_plan_id"] = evaluation_plan_id
     return result
 
 
@@ -186,6 +188,13 @@ def measure(request, budget, emit):
     required = planned_ids(protocol) if protocol.schema == 2 else {t.sample_id for t in schedule}
     if not required <= samples.keys():
         raise ValueError("a planned benchmark ID is absent from the frozen input")
+    plan_id = None
+    if request.evaluation_plan is not None:
+        if protocol.schema != 2:
+            raise ValueError("a prospective evaluation plan requires a schema 2 benchmark")
+        from .evaluate import frozen_plan
+
+        plan_id = identity(frozen_plan(protocol, request.evaluation_plan))
     names = tuple(protocol.arms) if phase == "warm" or protocol.schema == 1 else (schedule[0].arm,)
     bundles = load_bundles(protocol, names, check=budget.check)
     residency = _residency(protocol, bundles, names)
@@ -209,7 +218,7 @@ def measure(request, budget, emit):
             from .reference import reference_runtime
 
             runtime["pytorch_reference"] = reference_runtime(device=protocol.arms["baseline"].backend.removeprefix("torch-"))
-    identity_row = _run_identity(protocol, phase, names, runtime, host)
+    identity_row = _run_identity(protocol, phase, names, runtime, host, plan_id)
     if protocol.schema == 1:
         identity_row["limits"] = asdict(budget.limits)
     lock = RunLock(output)

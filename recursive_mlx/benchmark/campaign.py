@@ -60,17 +60,17 @@ def main(argv=None):
             raise SystemExit(f"campaign step {command[0]} failed ({child.returncode}): {child.stdout.rstrip()}")
         return json.loads(child.stdout)
 
-    run('benchmark', *common, '--output', trials / 'warm')
+    scoring = ('--evaluation-plan', args.evaluation_plan) if args.evaluation_plan is not None else ()
+    run('benchmark', *common, *scoring, '--output', trials / 'warm')
     rng = random.Random(protocol.seed)
     for index, _ in enumerate(protocol.cold_prompts):
         arms = list(protocol.arms)
         rng.shuffle(arms)
         for arm in arms:
-            run('benchmark', *common, '--output', trials / f'cold-{index}-{arm}',
+            run('benchmark', *common, *scoring, '--output', trials / f'cold-{index}-{arm}',
                 '--cold-trial', f'{index}:{arm}')
     reliability = run('soak', *common, '--output', destination / 'soak',
                       '--duration-s', duration, '--trial-limit', args.trial_limit)
-    scoring = ('--evaluation-plan', args.evaluation_plan) if args.evaluation_plan is not None else ()
     evaluation = run('qualify', '--protocol', args.protocol, '--reports', trials, '--gold', args.gold,
                      '--output', destination / 'evaluation.json', *scoring)
     print(json.dumps({'evaluation': evaluation, 'soak': reliability,

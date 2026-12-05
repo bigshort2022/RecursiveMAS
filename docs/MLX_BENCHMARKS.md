@@ -41,8 +41,21 @@ Without an evaluation plan, `qualify` keeps the original `strict-exact-v1` score
 ```sh
 recursive-mas-mlx freeze-evaluation --protocol /approved/protocol.json --gold /approved/gold.json \
   --policy strict-math-v2 --output /private/evaluation-plan.json
+recursive-mas-mlx benchmark --protocol /approved/protocol.json --evaluation-plan /private/evaluation-plan.json … \
+  --output /private/campaign/trials/warm
 recursive-mas-mlx qualify --protocol /approved/protocol.json --reports /private/campaign/trials \
   --gold /approved/gold.json --evaluation-plan /private/evaluation-plan.json --output /private/score.json
 ```
 
-Pass the same `--evaluation-plan` to `python -m recursive_mlx.benchmark.campaign` when it owns the run. The plan binds the exact protocol, gold mapping, selected policy and hashes of all scorer sources. Mismatches or unsupported scored gold fail before campaign inference. Scorer changes do not modify generation identity, receipts, or the legacy scorer; write new reports and do not present rescoring as a fresh qualification run.
+Pass the same `--evaluation-plan` to `python -m recursive_mlx.benchmark.campaign` when it owns the run; it binds every warm and cold benchmark phase.
+The plan binds the exact protocol, gold mapping, selected policy, hashes of all scorer sources and the expected-answer kinds declared by the frozen questions.
+Mismatches or unsupported scored gold fail before campaign inference.
+Each benchmark phase validates the plan before loading models and records its content ID in the run identity, so the ID is part of every receipt's run hash.
+`qualify --evaluation-plan` accepts only receipts bound to that same plan, and qualifying plan-bound receipts without their plan is refused.
+Receipts generated without a plan, including the opened pilot receipts, stay historical diagnostics under the v1 scorer: freezing a plan later cannot promote them into prospective observations.
+Copied or reused receipts keep their original run hash and observation ID, so they never count as new observations.
+The plan does not change the numerical generation identity, and the legacy scorer and its identity are unchanged.
+
+`strict-math-v2` treats a bare comma enumeration as an unordered solution set only when the gold is an explicit set (braces or `\pm`) or the frozen question says `Enter … solutions/roots/values/integers/zeros, separated by commas`.
+Otherwise it stays an ordered sequence; for example, the pinned MATH-500 gold `3, 5, 7` for "Find the roots of …" remains ordered because its question does not state a set.
+Predictions never decide the answer kind.
