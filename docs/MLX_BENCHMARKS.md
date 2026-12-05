@@ -60,4 +60,5 @@ The plan does not change the numerical generation identity, and the legacy score
 Otherwise it stays an ordered sequence; "Compute the sum of the roots" and requests for coordinates or named values are not solution-set requests.
 A parenthesized pair, or `x \in …`, is read as an interval only when the frozen question asks for interval notation; otherwise `(a, b)` stays an ordered pair.
 A question that states conflicting kinds declares none, so ordered semantics are kept.
+Freezing, campaign preflight and `qualify` validate each gold under the same declared kind that scores it, so a gold that is not a valid interval for an interval-notation question, or a finite set given for one, is refused before inference or output.
 Predictions never decide the answer kind.

@@ -156,16 +156,23 @@ def _quality_prompts(protocol):
     return dict.fromkeys(x for block in protocol.warm_blocks for x in block)
 
 
-def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
-    """Read gold for every quality prompt; refuse answers the task's strict scorer cannot parse."""
+def _grader(task, policy, kinds):
+    scorer = _scorer(task, policy)
+    if kinds is None:
+        return lambda sample, prediction, gold: scorer(prediction, gold)
+    return lambda sample, prediction, gold: scorer(prediction, gold, answer_kind=kinds.get(sample))
+
+
+def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY, kinds=None):
+    """Read gold for every quality prompt; refuse answers the exact scoring grammar cannot parse."""
     path = Path(gold_path)
     gold = _read_json(path) if policy == metrics.STRICT_POLICY else _json(path, object_pairs_hook=_unique)
     if not isinstance(gold, dict) or any(not isinstance(v, str) for v in gold.values()):
         raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
-    scorer = _scorer(protocol.task, policy)
+    grade = _grader(protocol.task, policy, kinds)
     invalid = {}
     for sample in _quality_prompts(protocol):
-        status = scorer(None, gold[sample]).gold_status if sample in gold else "missing"
+        status = grade(sample, None, gold[sample]).gold_status if sample in gold else "missing"
         if status != "ok":
             invalid[sample] = status
     if invalid:
@@ -175,14 +182,27 @@ def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
     return gold
 
 
-def _evaluation_binding(protocol, gold_hash, policy):
+def _answer_kinds(protocol, policy):
+    """Expected-answer kinds declared by the frozen questions, derived before any gold is read."""
     _scorer(protocol.task, policy)
+    if policy == metrics.STRICT_POLICY:
+        return None
+    if protocol.schema != 2:
+        raise ValueError("extended math scoring requires a schema 2 benchmark")
+    from recursive_mas import metrics_v2
+
+    questions = {row["id"]: row["question"] for row in read_samples(protocol.input, Budget(protocol.limits))}
+    if not _quality_prompts(protocol).keys() <= questions.keys():
+        raise ValueError("a planned benchmark ID is absent from the frozen input")
+    return {sample: kind for sample in _quality_prompts(protocol)
+            if (kind := metrics_v2.answer_kind(questions[sample]))}
+
+
+def _evaluation_binding(protocol, gold_hash, policy, kinds):
     evaluator_hash = sha256(metrics.__file__)
     binding = {"schema": 1, "protocol_id": protocol.id, "task": protocol.task,
                "gold_hash": gold_hash, "evaluator_policy": policy}
-    if policy != metrics.STRICT_POLICY:
-        if protocol.schema != 2:
-            raise ValueError("extended math scoring requires a schema 2 benchmark")
+    if kinds is not None:
         from recursive_mas import math_symbols, metrics_v2
 
         evaluator_hash = identity({
@@ -191,11 +211,7 @@ def _evaluation_binding(protocol, gold_hash, policy):
             "domains": sha256(metrics_v2.__file__),
             "arithmetic": sha256(math_symbols.__file__),
         })
-        questions = {row["id"]: row["question"] for row in read_samples(protocol.input, Budget(protocol.limits))}
-        if not _quality_prompts(protocol).keys() <= questions.keys():
-            raise ValueError("a planned benchmark ID is absent from the frozen input")
-        binding["answer_kinds"] = {sample: kind for sample in _quality_prompts(protocol)
-                                   if (kind := metrics_v2.answer_kind(questions[sample]))}
+        binding["answer_kinds"] = kinds
     return binding | {"evaluator_hash": evaluator_hash}
 
 
@@ -207,8 +223,9 @@ def freeze_evaluation(protocol_path, gold_path, output, *, policy):
     if (destination in (Path(protocol_path).resolve(), Path(gold_path).resolve(), protocol.input)
             or any(destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values())):
         raise ValueError("evaluation plan must be separate from frozen inputs")
-    gold = load_gold(gold_path, protocol, policy=policy)
-    binding = _evaluation_binding(protocol, identity(gold), policy)
+    kinds = _answer_kinds(protocol, policy)
+    gold = load_gold(gold_path, protocol, policy=policy, kinds=kinds)
+    binding = _evaluation_binding(protocol, identity(gold), policy, kinds)
     if output.exists() or output.is_symlink():
         raise ValueError("evaluation plan output must be new")
     private_directory(output.parent)
@@ -222,7 +239,8 @@ def frozen_plan(protocol, plan_path):
     if (type(plan) is not dict or type(plan.get("schema")) is not int
             or not isinstance(plan.get("evaluator_policy"), str) or not isinstance(plan.get("gold_hash"), str)):
         raise ValueError("invalid frozen evaluation plan")
-    if plan != _evaluation_binding(protocol, plan["gold_hash"], plan["evaluator_policy"]):
+    policy = plan["evaluator_policy"]
+    if plan != _evaluation_binding(protocol, plan["gold_hash"], policy, _answer_kinds(protocol, policy)):
         raise ValueError("evaluation plan does not match protocol, gold or evaluator")
     return plan
 
@@ -230,14 +248,13 @@ def frozen_plan(protocol, plan_path):
 def evaluation_inputs(protocol, gold_path, plan_path=None):
     plan = frozen_plan(protocol, plan_path) if plan_path is not None else None
     policy = metrics.STRICT_POLICY if plan is None else plan["evaluator_policy"]
-    gold = load_gold(gold_path, protocol, policy=policy)
+    kinds = None if plan is None else plan.get("answer_kinds")
+    gold = load_gold(gold_path, protocol, policy=policy, kinds=kinds)
     if plan is not None and plan["gold_hash"] != identity(gold):
         raise ValueError("evaluation plan does not match protocol, gold or evaluator")
-    binding = plan if plan is not None else _evaluation_binding(protocol, identity(gold), policy)
-    scorer, kinds = _scorer(protocol.task, policy), binding.get("answer_kinds")
-    if kinds is None:
-        return gold, lambda sample, text: scorer(text, gold[sample]), binding
-    return gold, lambda sample, text: scorer(text, gold[sample], answer_kind=kinds.get(sample)), binding
+    binding = plan if plan is not None else _evaluation_binding(protocol, identity(gold), policy, kinds)
+    grade = _grader(protocol.task, policy, kinds)
+    return gold, lambda sample, text: grade(sample, text, gold[sample]), binding
 
 
 def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None):
@@ -281,7 +298,7 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
                 answers.append(result)
                 row = {"sample_id": sample, "arm": arm, "correct": verdict,
                        "prediction_status": parsed.prediction_status if parsed else "missing",
-                       "gold_status": "ok"}
+                       "gold_status": parsed.gold_status if parsed else "ok"}
                 if protocol.schema == 2 and result:
                     row.update(arm_id=result["arm_id"], bundle_id=result["bundle_id"], work=_role_work(result),
                                final_output_tokens=match[0]["final_output_tokens"],

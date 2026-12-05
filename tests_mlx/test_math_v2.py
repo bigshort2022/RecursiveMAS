@@ -156,6 +156,20 @@ class ScopedMathTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertNotEqual(score_math_v2(answer, '(1, 2)', answer_kind=INTERVAL).prediction_status, 'ok')
 
+    def test_explicit_set_gold_keeps_set_meaning_unless_the_question_contradicts_it(self):
+        # A plus/minus or braced gold is a finite set: a bare enumeration of it matches untyped or under a
+        # declared solution set, while an interval request contradicts it and the gold fails closed.
+        for kind in (None, SOLUTION_SET):
+            self.assertScores([
+                (r'1-\sqrt5, 1+\sqrt5', r'1\pm\sqrt5', True), ('3, 1', r'\{1, 3\}', True),
+                ('3', r'\{1, 3\}', False), ('1, 3, 5', r'\{1, 3\}', False), ('(1, 3)', r'\{1, 3\}', False),
+            ], kind=kind)
+        for gold in (r'1\pm\sqrt5', r'\{1, 3\}'):
+            with self.subTest(gold=gold):
+                score = score_math_v2(r'1-\sqrt5, 1+\sqrt5', gold, answer_kind=INTERVAL)
+                self.assertFalse(score.correct)
+                self.assertNotEqual(score.gold_status, 'ok')
+
     def test_lossless_unit_spellings_keep_their_quantity(self):
         self.assertScores([
             (r'30^{\circ}', r'30^\circ', True), (r'30^{ \circ }', r'30\text{ degrees}', True),

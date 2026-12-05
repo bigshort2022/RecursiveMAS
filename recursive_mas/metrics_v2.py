@@ -167,6 +167,8 @@ def _answer(raw, kind=None):
     if member := _MEMBERSHIP.fullmatch(text):
         intervals = _intervals(_parts(member[2], r'\cup'))
         return intervals if kind == INTERVAL else ('membership', member[1], intervals)
+    if (text.startswith(r'\{') and text.endswith(r'\}') or r'\pm' in text) and kind == INTERVAL:
+        raise _ParseFailure('ambiguous')
     if text.startswith(r'\{') and text.endswith(r'\}'):
         return _set(text[2:-2])
     if r'\pm' in text:
@@ -242,7 +244,8 @@ def score_math(prediction, gold, *, answer_kind=None):
 
     A bare comma enumeration is a solution set only when the frozen question declares one
     or the gold is itself an explicit set; otherwise it remains an ordered sequence.
-    A parenthesized pair or membership is an interval only when the question requests interval notation.
+    A parenthesized pair or membership is an interval only when the question requests interval notation;
+    a finite set contradicts that request and fails closed instead of changing either meaning.
     """
     if answer_kind not in (None, SOLUTION_SET, INTERVAL):
         raise ValueError('unknown expected answer kind')

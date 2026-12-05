@@ -219,6 +219,43 @@ class ReleaseCampaignTests(unittest.TestCase):
                     self.assertTrue(grade("test", r"\boxed{-2, 3}").correct)
                     self.assertFalse(grade("test", r"\boxed{-2, 3, 4}").correct)
 
+    def test_gold_preflight_uses_the_question_declared_kind_that_will_score_it(self):
+        from recursive_mlx.benchmark.evaluate import evaluation_inputs, load_gold
+        from recursive_mlx.benchmark.protocol import load_protocol
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = build(root / "models")
+            arms = {"baseline": _arm(manifest, cache="uncached"), "candidate": _arm(manifest)}
+            source, protocol = root / "input.json", root / "protocol.json"
+            source.write_text(json.dumps([{"id": "warmup", "question": "1+1?"},
+                                          {"id": "test", "question": "Solve $|x| < 3$. Express your answer in "
+                                                                     "interval notation."}]))
+            _protocol(source, protocol, comparison="kv", arms=arms)
+            frozen_protocol = load_protocol(protocol)
+            # An interval has ordered bounds and two endpoints, and a finite set is not an interval.
+            for index, answer in enumerate(("(5, 2)", "(1, 2, 3)", r"\{-3, 3\}", r"\pm 3")):
+                with self.subTest(gold=answer):
+                    gold, plan = root / f"bad-gold-{index}.json", root / f"bad-plan-{index}.json"
+                    gold.write_text(json.dumps({"test": answer}))
+                    refused = _cli(self, "freeze-evaluation", "--protocol", protocol, "--gold", gold,
+                                   "--output", plan, "--policy", "strict-math-v2", code=1)
+                    self.assertIn("not scoreable", refused["error"]["message"])
+                    self.assertFalse(plan.exists())
+                    with self.assertRaisesRegex(ValueError, "not scoreable"):
+                        load_gold(gold, frozen_protocol, policy="strict-math-v2", kinds={"test": "interval"})
+                    if answer in ("(5, 2)", "(1, 2, 3)"):
+                        load_gold(gold, frozen_protocol, policy="strict-math-v2")
+            gold, plan = root / "gold.json", root / "plan.json"
+            gold.write_text(json.dumps({"test": "(-3, 3)"}))
+            frozen = _cli(self, "freeze-evaluation", "--protocol", protocol, "--gold", gold,
+                          "--output", plan, "--policy", "strict-math-v2")
+            self.assertEqual(frozen["answer_kinds"], {"test": "interval"})
+            _, grade, _ = evaluation_inputs(frozen_protocol, gold, plan)
+            self.assertTrue(grade("test", r"\boxed{x \in (-3, 3)}").correct)
+            self.assertFalse(grade("test", r"\boxed{[-3, 3]}").correct)
+            self.assertEqual(grade("test", r"\boxed{(-3, 3)}").gold_status, "ok")
+
     def test_tied_head_float_exception_keeps_exact_artifact_coverage(self):
         from test_quantization import admitted_cpu
 
