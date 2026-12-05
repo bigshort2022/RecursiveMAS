@@ -7,6 +7,7 @@ from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, _ParseFailure, _parse, _score
 
 POLICY = 'strict-math-v2'
 SOLUTION_SET = 'solution_set'
+INTERVAL = 'interval'
 _WORDS = re.compile(r'[A-Za-z]+(?: [A-Za-z]+){0,5}|\([A-Z]\)')
 _TEXT = re.compile(r'\\(?:text|mbox)\{([^{}]{1,64})\}')
 _UNIT_TAIL = re.compile(r'\\(?:text|mbox)\{([^{}]{1,40})\}(?:\^(?:([23])|\{([23])\}))?\s*$')
@@ -15,6 +16,9 @@ _DEGREE = re.compile(r'\^\s*(?:\\circ|\{\s*\\circ\s*\})\s*$')
 _PERCENT = re.compile(r'\s*\\?%\s*$')
 _ENUMERATION = re.compile(r'\bEnter\s+(?:all\s+(?:the\s+)?|the\s+)?(?:[a-z]+\s+){0,2}'
                           r'(?:solutions|roots|values|integers|zeros),\s+separated\s+by\s+commas\b')
+_ROOT_REQUEST = re.compile(r'\bFind\s+(?:all\s+(?:the\s+)?|the\s+)(?:(?:real|integer|complex|rational)\s+)?'
+                           r'(?:roots|solutions|zeros)\s+(?:of|to)\b')
+_INTERVAL_REQUEST = re.compile(r'\binterval\s+notation\b')
 _ARRAY = re.compile(r'\\begin\{(p?matrix|bmatrix|Bmatrix)\}(.+)\\end\{\1\}', re.DOTALL)
 _MEMBERSHIP = re.compile(r'([A-Za-z])\s*\\in(?![A-Za-z])\s*(.+)', re.DOTALL)
 _PAIR_LIMIT = 24
@@ -154,19 +158,21 @@ def _equation(left, right):
     return 'equation', sym.key(sym.scale(polynomial, 1 / first))
 
 
-def _answer(raw, enumeration=False):
+def _answer(raw, kind=None):
     text = _format(raw)
     if len(text) > _MAX_EXPRESSION:
         raise _ParseFailure('limit_exceeded')
     if matrix := _ARRAY.fullmatch(text):
         return _matrix(matrix[2])
     if member := _MEMBERSHIP.fullmatch(text):
-        return 'membership', member[1], _intervals(_parts(member[2], r'\cup'))
+        intervals = _intervals(_parts(member[2], r'\cup'))
+        return intervals if kind == INTERVAL else ('membership', member[1], intervals)
     if text.startswith(r'\{') and text.endswith(r'\}'):
         return _set(text[2:-2])
     if r'\pm' in text:
         return _set(text)
-    if r'\cup' in text or text.startswith('[') or text.endswith(']') or r'\infty' in text:
+    if (r'\cup' in text or text.startswith('[') or text.endswith(']') or r'\infty' in text
+            or kind == INTERVAL and text.startswith('(')):
         return _intervals(_parts(text, r'\cup'))
     if text.startswith('(') and text.endswith(')') and _encloses(text):
         items = _parts(text[1:-1], ',')
@@ -215,15 +221,20 @@ def _answer(raw, enumeration=False):
         items = _parts(text, ',')
         if len(items) > 1:
             values = tuple(map(_scalar, items))
-            if enumeration and len(set(values)) == len(values):
+            if kind == SOLUTION_SET and len(set(values)) == len(values):
                 return 'set', frozenset(values)
             return 'list', values
     return _scalar(text)
 
 
 def answer_kind(question):
-    """Expected-answer kind stated by the frozen question itself, never inferred from any answer."""
-    return SOLUTION_SET if _ENUMERATION.search(question) else None
+    """Expected-answer kind stated by the frozen question itself, never inferred from any answer.
+
+    Conflicting statements leave the kind undeclared, so ordered semantics are kept.
+    """
+    kinds = {kind for kind, request in ((SOLUTION_SET, _ENUMERATION), (SOLUTION_SET, _ROOT_REQUEST),
+                                        (INTERVAL, _INTERVAL_REQUEST)) if request.search(question)}
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def score_math(prediction, gold, *, answer_kind=None):
@@ -231,12 +242,15 @@ def score_math(prediction, gold, *, answer_kind=None):
 
     A bare comma enumeration is a solution set only when the frozen question declares one
     or the gold is itself an explicit set; otherwise it remains an ordered sequence.
+    A parenthesized pair or membership is an interval only when the question requests interval notation.
     """
-    if answer_kind not in (None, SOLUTION_SET):
+    if answer_kind not in (None, SOLUTION_SET, INTERVAL):
         raise ValueError('unknown expected answer kind')
-    gold_status, expected = _parse(gold, _answer, gsm_gold=True)
-    enumeration = answer_kind == SOLUTION_SET or gold_status == 'ok' and expected[0] == 'set'
-    return _score(prediction, gold, lambda text: _answer(text, enumeration), gsm_gold=True)
+    if answer_kind is None:
+        gold_status, expected = _parse(gold, _answer, gsm_gold=True)
+        if gold_status == 'ok' and expected[0] == 'set':
+            answer_kind = SOLUTION_SET
+    return _score(prediction, gold, lambda text: _answer(text, answer_kind), gsm_gold=True)
 
 
 def classify_gold(gold):

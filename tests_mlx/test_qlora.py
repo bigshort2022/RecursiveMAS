@@ -2,6 +2,7 @@ import json
 import math
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 from recursive_mas.contracts import Budget, Cancelled, Limits
@@ -189,12 +190,13 @@ class RoleTrainingTests(unittest.TestCase):
         from recursive_mlx import resources
         from recursive_mlx.admission import CapacityError, accelerator_lease
 
-        try:
-            with accelerator_lease():
+        with ExitStack() as cleanup:
+            try:
+                cleanup.enter_context(accelerator_lease())
                 resources.admit(256 * 1024**2, 4 * 1024**3)
-                self._train_and_resume()
-        except CapacityError as exc:
-            self.skipTest(str(exc))
+            except CapacityError as exc:
+                self.skipTest(str(exc))
+            self._train_and_resume()
 
     def _train_and_resume(self):
         import mlx.core as mx

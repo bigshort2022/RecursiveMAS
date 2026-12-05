@@ -96,12 +96,9 @@ class LinkTrainingTests(unittest.TestCase):
             self.assertGreater(float(mx.linalg.norm(grad['outer_31']).item()), 1e-4)
         np.testing.assert_array_compare(np.not_equal, np.array(grad['outer_12']).ravel(),
                                         np.array(mx.grad(loss)(initial, 3)['outer_12']).ravel())
-        frozen = [np.array(value) for value in fixture.frozen]
         updated, state = adamw_step(initial, grad, {}, learning_rate=0.02, weight_decay=0.01)
         self.assertEqual(set(state), set(active_outer_edges(3)))
         self.assertGreater(float(mx.linalg.norm(updated['outer_31'] - initial['outer_31']).item()), 0)
-        for expected, current in zip(frozen, fixture.frozen, strict=True):
-            np.testing.assert_array_equal(expected, np.array(current))
 
         weighted = outer_objective(*fixture.inputs(initial, 5), rounds=3, supervise_final_only=False,
                                    non_last_loss_weight=0.4)

@@ -56,6 +56,8 @@ Receipts generated without a plan, including the opened pilot receipts, stay his
 Copied or reused receipts keep their original run hash and observation ID, so they never count as new observations.
 The plan does not change the numerical generation identity, and the legacy scorer and its identity are unchanged.
 
-`strict-math-v2` treats a bare comma enumeration as an unordered solution set only when the gold is an explicit set (braces or `\pm`) or the frozen question says `Enter … solutions/roots/values/integers/zeros, separated by commas`.
-Otherwise it stays an ordered sequence; for example, the pinned MATH-500 gold `3, 5, 7` for "Find the roots of …" remains ordered because its question does not state a set.
+`strict-math-v2` treats a bare comma enumeration as an unordered solution set only when the gold is an explicit set (braces or `\pm`) or the frozen question says `Enter … solutions/roots/values/integers/zeros, separated by commas` or asks to `Find the [real/integer/complex/rational] roots/solutions/zeros of/to …`.
+Otherwise it stays an ordered sequence; "Compute the sum of the roots" and requests for coordinates or named values are not solution-set requests.
+A parenthesized pair, or `x \in …`, is read as an interval only when the frozen question asks for interval notation; otherwise `(a, b)` stays an ordered pair.
+A question that states conflicting kinds declares none, so ordered semantics are kept.
 Predictions never decide the answer kind.

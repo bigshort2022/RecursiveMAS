@@ -180,16 +180,17 @@ class Arithmetic:
             raise _ParseFailure('ambiguous')
         return constant(int(whole) + rational(part))
 
-    def signed(self, depth):
+    def signed(self, depth, exponent=False):
         if depth > _MAX_DEPTH:
             raise _ParseFailure('limit_exceeded')
         token = self.token
         if token in ('+', '-'):
             self.take()
-            return scale(self.signed(depth + 1), -1 if token == '-' else 1)
+            return scale(self.signed(depth + 1, exponent), -1 if token == '-' else 1)
         if _NUMERAL.fullmatch(token):
             numeral = self.take()
-            value = self.mixed(numeral, depth) if self.token == r'\frac' else constant(_number(numeral))
+            mixed = self.token == r'\frac' and not exponent
+            value = self.mixed(numeral, depth) if mixed else constant(_number(numeral))
         elif token == '(':
             value = self.group('(', ')', depth)
         elif token == r'\frac':
@@ -206,10 +207,10 @@ class Arithmetic:
             raise _ParseFailure('unsupported' if token else 'malformed')
         if self.token == '^':
             self.take()
-            exponent = rational(self.group('{', '}', depth) if self.token == '{' else self.signed(depth + 1))
-            if exponent.denominator != 1:
+            power_of = rational(self.group('{', '}', depth) if self.token == '{' else self.signed(depth + 1, True))
+            if power_of.denominator != 1:
                 raise _ParseFailure('unsupported')
-            value = power(value, exponent.numerator)
+            value = power(value, power_of.numerator)
         return value
 
     @staticmethod

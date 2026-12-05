@@ -230,19 +230,20 @@ class ReferenceScheduleTests(unittest.TestCase):
         from recursive_mlx.resources import admit
         from test_runner import make_bundle
 
-        try:
-            with accelerator_lease(), ExitStack() as cleanup, tempfile.TemporaryDirectory() as folder:
+        with ExitStack() as cleanup:
+            try:
+                cleanup.enter_context(accelerator_lease())
                 admit(256 * 1024**2, 4 * 1024**3)
-                cleanup.callback(mx.set_default_device, mx.default_device())
-                cleanup.callback(random.setstate, random.getstate())
-                cleanup.callback(np.random.set_state, np.random.get_state())
-                mx.set_default_device(mx.cpu)
-                root = Path(folder)
-                (root / "bundle").mkdir()
-                make_bundle(root / "bundle")
-                body(root)
-        except CapacityError as exc:
-            self.skipTest(str(exc))
+            except CapacityError as exc:
+                self.skipTest(str(exc))
+            root = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+            cleanup.callback(mx.set_default_device, mx.default_device())
+            cleanup.callback(random.setstate, random.getstate())
+            cleanup.callback(np.random.set_state, np.random.get_state())
+            mx.set_default_device(mx.cpu)
+            (root / "bundle").mkdir()
+            make_bundle(root / "bundle")
+            body(root)
 
     @unittest.skipUnless(_TORCH, "reference Accelerate oracle requires torch and accelerate")
     def test_inner_windows_and_mid_epoch_resume_follow_the_reference_loader(self):
@@ -360,12 +361,13 @@ class LinkLifecycleTests(unittest.TestCase):
         from recursive_mlx.admission import CapacityError, accelerator_lease
         from recursive_mlx.resources import admit
 
-        try:
-            with accelerator_lease(), ExitStack() as cleanup:
+        with ExitStack() as cleanup:
+            try:
+                cleanup.enter_context(accelerator_lease())
                 admit(256 * 1024**2, 4 * 1024**3)
-                self._run_lifecycle(cleanup)
-        except CapacityError as exc:
-            self.skipTest(str(exc))
+            except CapacityError as exc:
+                self.skipTest(str(exc))
+            self._run_lifecycle(cleanup)
 
     def _run_lifecycle(self, cleanup):
         import mlx.core as mx

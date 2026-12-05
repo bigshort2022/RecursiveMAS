@@ -154,11 +154,8 @@ class PromptPolicyTests(unittest.TestCase):
             b"B. two\n\nSolve the question and put the final choice inside \\boxed{}, for example \\boxed{A}."))
         self.assertTrue(bytes(rendered["gpqa"].suffix).endswith(
             b"B. two\nFinal Choice: put only the option letter in \\boxed{}, e.g., \\boxed{A}."))
-        try:
-            from inference.run import GPQA_DEFAULT_CHOICE_OLD_PROMPT
-        except ImportError:
-            GPQA_DEFAULT_CHOICE_OLD_PROMPT = 2  # the reference CLI's published GPQA default
-        self.assertEqual(CHOICE_PROMPT_MODES["gpqa"], GPQA_DEFAULT_CHOICE_OLD_PROMPT)
+        # inference/run.py publishes GPQA_DEFAULT_CHOICE_OLD_PROMPT = 2 for the reference GPQA prompt.
+        self.assertEqual(CHOICE_PROMPT_MODES["gpqa"], 2)
         with self.assertRaisesRegex(ValueError, "choice prompt"):
             native_prompt(Tokenizer(), "solver", question, has_latent=True, choice_prompt="mmlu")
         with self.assertRaisesRegex(ValueError, "choice-task inference"):

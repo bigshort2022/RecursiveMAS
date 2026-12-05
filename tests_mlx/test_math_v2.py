@@ -1,7 +1,7 @@
 import unittest
 
 from recursive_mas import metrics
-from recursive_mas.metrics_v2 import SOLUTION_SET, answer_kind
+from recursive_mas.metrics_v2 import INTERVAL, SOLUTION_SET, answer_kind
 from recursive_mas.metrics_v2 import score_math as score_math_v2
 
 
@@ -82,6 +82,9 @@ class ScopedMathTests(unittest.TestCase):
             (r'2\cdot\frac12', '1', True), (r'2\times\frac12', '1', True), (r'2*\frac12', '1', True),
             (r'2(\frac12)', '1', True), (r'2\cdot\frac12', '5/2', False),
             (r'x\frac12', 'x/2', True),
+            # An unbraced TeX superscript takes one token, so the fraction multiplies the power.
+            (r'x^2\frac12', 'x^2/2', True), (r'3^2\frac14', '9/4', True), (r'3^-2\frac12', '1/18', True),
+            (r'x^2\frac12', 'x^2', False), (r'x^{2}\frac12', 'x^2/2', True),
         ])
         for answer in (r'2\frac32', r'2\frac{x}{3}', r'2\frac{\sqrt2}{2}', r'2\frac12^2', r'1.5\frac12',
                        r'2\frac{1+1}{3}', r'2\frac{0}{3}', r'2\frac{1}{0}'):
@@ -110,19 +113,48 @@ class ScopedMathTests(unittest.TestCase):
             score_math_v2('1', '1', answer_kind='ordered_list')
 
     def test_answer_kind_comes_only_from_explicit_question_wording(self):
-        # Wording of the pinned MATH-500 (HuggingFaceH4/MATH-500@6e4ed1a) questions with comma or plus/minus golds.
-        declared = ('$  Enter all such integers, separated by commas.', '\\]Enter the real roots, separated by commas.',
-                    '\\]Enter all the solutions, separated by commas.',
-                    '\\]Enter all the integer roots, separated by commas.',
-                    'Enter all the possible values, separated by commas.')
-        for question in declared:
+        # Wording of the pinned MATH-500 (HuggingFaceH4/MATH-500@6e4ed1a) questions with comma, plus/minus
+        # or ambiguous parenthesized interval golds.
+        declared = {
+            '$  Enter all such integers, separated by commas.': SOLUTION_SET,
+            '\\]Enter the real roots, separated by commas.': SOLUTION_SET,
+            '\\]Enter all the solutions, separated by commas.': SOLUTION_SET,
+            '\\]Enter all the integer roots, separated by commas.': SOLUTION_SET,
+            'Enter all the possible values, separated by commas.': SOLUTION_SET,
+            'Find the roots of $(x - 3)^3 + (x -7)^3 = (2x - 10)^3.$': SOLUTION_SET,
+            'Find the real roots of \\[\\frac{x+1}{x-4} = 2\\]': SOLUTION_SET,
+            'Find all the integer roots of \\[x^4 + 5x^3 + 9x^2 - x - 14 = 0.\\]': SOLUTION_SET,
+            'Find all solutions to $x^2 = 4$.': SOLUTION_SET,
+            'Express your answer in interval notation.': INTERVAL,
+        }
+        for question, kind in declared.items():
             with self.subTest(question=question):
-                self.assertEqual(answer_kind(f'Solve it. {question}'), SOLUTION_SET)
-        for question in ('Find the roots of $(x - 3)^3 + (x -7)^3 = (2x - 10)^3.$',
+                self.assertEqual(answer_kind(f'Solve it. {question}'), kind)
+        for question in ('Compute the sum of the roots of $g$.',
+                         'Find the number of different possible rational roots of this polynomial.',
+                         'Find the product of the $y$-coordinates of all the distinct solutions $(x,y)$.',
                          'Enter the ordered pair $(a,b).$', 'Enter the values of $a$ and $b$, separated by commas.',
-                         'Enter your answer as an interval.', 'Find all solutions to $x^2 = 4$.'):
+                         'Find the values of $a$ and $b$.', 'Find the coordinates of the vertex.',
+                         'Find the roots of $f$. Express your answer in interval notation.'):
             with self.subTest(question=question):
                 self.assertIsNone(answer_kind(question))
+
+    def test_interval_kind_reads_pairs_and_membership_only_when_the_question_requests_intervals(self):
+        gold = r'(-\sqrt{3}, \sqrt{3})'
+        self.assertScores([
+            (r'(-\sqrt3, \sqrt3)', gold, True), (r'x \in (-\sqrt{3}, \sqrt{3})', gold, True),
+            (r'[-\sqrt3, \sqrt3]', gold, False), (r'(-\sqrt3, \sqrt3]', gold, False),
+            (r'(-\sqrt2, \sqrt3)', gold, False), (r'(-\sqrt3, 2)', gold, False),
+            ('[-2,7]', r'x \in [-2,7]', True), ('(0, 1)', '(0, 1]', False), ('3', '3', True),
+        ], kind=INTERVAL)
+        # Without the question's request, a parenthesized pair stays an ordered pair and membership keeps its variable.
+        self.assertScores([
+            (r'(-\sqrt3, \sqrt3)', gold, True), (r'x \in (-\sqrt{3}, \sqrt{3})', gold, False),
+            ('[-2,7]', r'x \in [-2,7]', False), ('(2, 1)', '(1, 2)', False),
+        ])
+        for answer in ('(1, 2, 3)', '(2, 1)'):
+            with self.subTest(answer=answer):
+                self.assertNotEqual(score_math_v2(answer, '(1, 2)', answer_kind=INTERVAL).prediction_status, 'ok')
 
     def test_lossless_unit_spellings_keep_their_quantity(self):
         self.assertScores([

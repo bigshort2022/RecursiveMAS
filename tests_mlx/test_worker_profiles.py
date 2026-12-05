@@ -165,8 +165,15 @@ class WorkerProfiles(unittest.TestCase):
                     self.assertTrue(receipt['token_ids'])
 
     def test_style_teacher_forced_worker_exports_exact_edge_inventory(self):
-        from recursive_mas.catalog import style_topology
         from recursive_mlx.training.style_data import STYLE_RECORD_FIELDS
+
+        # Reference trainers (train/outer/<style>.py): role order and directed outer links, both active at 2 rounds.
+        reference = {
+            'mixture': (('math', 'code', 'science', 'summarizer'),
+                        {'outer_1s', 'outer_2s', 'outer_3s', 'outer_s1', 'outer_s2', 'outer_s3'}),
+            'distillation': (('expert', 'learner'), {'outer_el', 'outer_le'}),
+            'deliberation': (('reflector', 'toolcaller'), {'outer_rt', 'outer_tr'}),
+        }
 
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -183,9 +190,10 @@ class WorkerProfiles(unittest.TestCase):
                                                'schedule': 'constant', 'warmup_steps': 0, 'batch_size': 1}))
                     report = self.cli('train-outer', '--config', cfg, '--output', root / (style + '-trained'),
                                       '--memory-budget-bytes', CAP)
-                    self.assertEqual(set(report['active_links']), set(style_topology(style)[1]))
+                    roles, edges = reference[style]
+                    self.assertEqual(set(report['active_links']), edges)
                     self.assertGreater(report['supervised_tokens'], 0)
                     proof = json.loads(Path(report['link_manifest']).read_text())
                     self.assertEqual(set(proof['links']), set(report['active_links']))
                     self.assertEqual(set(proof['inputs']['inner_links']),
-                                     {f'inner_{role}' for role in style_topology(style)[0]})
+                                     {f'inner_{role}' for role in roles})
