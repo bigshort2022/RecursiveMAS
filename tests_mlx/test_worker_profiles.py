@@ -164,6 +164,30 @@ class WorkerProfiles(unittest.TestCase):
                     self.assertIn(final, [s['role'] for s in receipt['stages']])
                     self.assertTrue(receipt['token_ids'])
 
+    def test_code_family_outer_training_runs_for_styles_and_is_refused_for_sequential(self):
+        from recursive_mlx.training.style_data import STYLE_RECORD_FIELDS
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            sample = {'question': 'Add two numbers.', 'task_family': 'code', 'type': 'functional', 'fn_name': 'add'}
+            sample.update({names[0]: 'def add(a, b): return a + b'
+                           for names in STYLE_RECORD_FIELDS['distillation'].values()})
+            data = root / 'code.jsonl'
+            data.write_text(json.dumps(sample) + "\n")
+            recipe = {'dataset': str(data), 'task': 'code', 'updates': 1, 'rounds': 2, 'max_length': 256,
+                      'max_latent_tokens': 2, 'schedule': 'constant', 'warmup_steps': 0, 'batch_size': 1}
+            styled, sequential = build(root / 'distillation', style='distillation'), build(root / 'sequential')
+            for bundle, name in ((styled, 'styled'), (sequential, 'sequential')):
+                (root / f'{name}.json').write_text(json.dumps({'bundle': str(bundle), **recipe}))
+            report = self.cli('train-outer', '--config', root / 'styled.json', '--output', root / 'styled-out',
+                              '--memory-budget-bytes', CAP)
+            self.assertEqual(set(report['active_links']), {'outer_el', 'outer_le'})
+            self.assertGreater(report['supervised_tokens'], 0)
+            refused = self.cli('train-outer', '--config', root / 'sequential.json', '--output', root / 'seq-out',
+                               '--memory-budget-bytes', CAP, code=1)
+            self.assertIn('code task family', refused['error']['message'])
+            self.assertFalse((root / 'seq-out' / 'links').exists())
+
     def test_style_teacher_forced_worker_exports_exact_edge_inventory(self):
         from recursive_mlx.training.style_data import STYLE_RECORD_FIELDS
 

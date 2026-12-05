@@ -422,6 +422,16 @@ class BenchmarkIntegrationTests(unittest.TestCase):
             result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
                          "--output", root / "bad-score.json", code=1)
             self.assertIn("matching completed operation", result["error"]["message"])
+            operation.write_text(json.dumps(row))
+            # A correctly hashed schema-1 receipt without stage records is invalid input, not a crash.
+            sample = results / "warm" / f"sample-{identity(matched['baseline']['id'])}.json"
+            record = json.loads(sample.read_text())
+            stripped = {k: v for k, v in record["result"].items() if k != "stages"}
+            sample.write_text(json.dumps({**record, "result": stripped, "result_hash": identity(stripped)}))
+            result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
+                         "--output", root / "stageless-score.json", code=1)
+            self.assertEqual(result["error"], {"code": "ValueError", "message": "invalid benchmark trial receipts"})
+            self.assertFalse((root / "stageless-score.json").exists())
 
     def _joint_gate_downgrades_passing_timing(self, protocol, reports, gold, root):
         from unittest import mock
@@ -518,6 +528,9 @@ class BenchmarkIntegrationTests(unittest.TestCase):
                         stages = receipt["result"]["stages"]
                         self.assertEqual(stages[0]["role"], "solver")
                         self.assertTrue(all(s["role"] in {"solver", "solver_answer_retry"} for s in stages))
+                        # A solver-only arm executes no recursion rounds, whatever the configured limit.
+                        self.assertEqual(receipt["result"]["rounds"], 0)
+                        self.assertEqual({s["round"] for s in stages}, {0})
                         self.assertEqual(warm["completed_output_tokens"], sum(s["output_tokens"] for s in stages))
                         self.assertEqual(warm["final_output_tokens"],
                                          sum(len(receipt["result"][k]) for k in ("token_ids", "retry_token_ids")))

@@ -67,7 +67,7 @@ def latent_rollout(backend, inner, embeds, steps, budget, *, cached=False, chunk
                    kv_bits=None):
     if type(steps) is not int or steps < 1:
         raise ValueError("latent steps must be positive")
-    budget.check(embeds.shape[1] + steps)
+    budget.check(embeds.shape[1] + steps - 1)
     stage = _Stage(backend, budget, cached, chunk_size, kv_bits=kv_bits)
     states = []
     pending = embeds
@@ -197,7 +197,7 @@ def _answer_retry(backend, output, eos, budget, *, task, **decoder_options):
         ids = backend.tokenizer.encode(prompt)
     if not ids:
         raise ValueError("answer-retry prompt tokenized to nothing")
-    budget.check(len(ids) + ANSWER_RETRY_MAX_NEW_TOKENS)
+    budget.check(len(ids) + ANSWER_RETRY_MAX_NEW_TOKENS - 1)
     tokens = _greedy(
         backend, backend.embed(ids), ANSWER_RETRY_MAX_NEW_TOKENS, eos, budget,
         **decoder_options,
@@ -289,7 +289,7 @@ def run_sequential(
             embeds = backend.embed(ids)
         else:
             embeds = build_prompt(backend, "solver", question, refined)
-    budget.check(embeds.shape[1] + budget.limits.max_tokens)
+    budget.check(embeds.shape[1] + budget.limits.max_tokens - 1)
     eos = _eos_token_id(backend.tokenizer)
     t = time.monotonic()
     consumption = {}
@@ -306,10 +306,11 @@ def run_sequential(
         # Reference solver output: batch_decode(skip_special_tokens=True), then strip().
         text = backend.tokenizer.decode(tokens, skip_special_tokens=True).strip()
     retry = text is not None and needs_answer_retry(text, task)
+    rounds = 0 if solver_only else budget.limits.rounds
     event = {
         "type": "stage_completed",
         "role": "solver",
-        "round": budget.limits.rounds,
+        "round": rounds,
         "output_tokens": len(tokens),
         "answer_retry": retry,
         "elapsed_s": time.monotonic() - t,
@@ -332,7 +333,7 @@ def run_sequential(
         event = {
             "type": "stage_completed",
             "role": "solver_answer_retry",
-            "round": budget.limits.rounds,
+            "round": rounds,
             "output_tokens": len(retry_tokens),
             "elapsed_s": time.monotonic() - t,
             **consumption,
@@ -345,7 +346,7 @@ def run_sequential(
         "prefill_chunk_size": chunk_size,
         "compiled_selection": compile_selection,
         "solver_only": solver_only,
-        "rounds": budget.limits.rounds,
+        "rounds": rounds,
         "token_ids": tokens,
         "text": text,
         "answer_retry": retry,

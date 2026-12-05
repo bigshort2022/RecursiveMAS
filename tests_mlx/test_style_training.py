@@ -136,6 +136,21 @@ class StyleTrainingTests(unittest.TestCase):
             prepare_style(_ROW, style="deliberation", roles={role: (broken, broken.vocab_size) for role in roles},
                           max_length=4096, rounds=1, chat_date="29 Oct 2026")
 
+    def test_code_family_rows_train_on_the_reference_code_prompts(self):
+        tokenizer = _tokenizer()
+        roles, *_ = _case("distillation")
+        specs = {role: (tokenizer, tokenizer.vocab_size) for role in roles}
+        row = {**_ROW, "task_family": "code", "type": "functional", "fn_name": "add"}
+        code = prepare_style(row, style="distillation", roles=specs, max_length=4096, rounds=1)
+        math = prepare_style(_ROW, style="distillation", roles=specs, max_length=4096, rounds=1)
+        # Reference code interface wording (recursive_mas.prompts, shared with train/outer/distillation.py).
+        wanted = tuple(tokenizer.backend_tokenizer.encode("Implement and return the function `add` only.").ids)
+        for plan in (*code.initial, code.final):
+            ids = plan.tokens.input_ids
+            self.assertTrue(any(ids[i:i + len(wanted)] == wanted for i in range(len(ids))))
+        self.assertNotEqual(code.final.tokens.input_ids, math.final.tokens.input_ids)
+        self.assertEqual(code.supervised_tokens, math.supervised_tokens)
+
     def test_no_feedback_edges_in_first_round_and_no_reserved_text(self):
         tokenizer = _tokenizer()
         for style in ("mixture", "distillation", "deliberation"):

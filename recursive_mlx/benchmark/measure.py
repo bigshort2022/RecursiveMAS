@@ -77,6 +77,7 @@ def _arm_result(protocol, trial, result):
     if type(stages) is not list or not all(isinstance(s, dict) for s in stages):
         raise ValueError("benchmark requires structured stage results")
     retry_role = f"{FINAL_ROLE[protocol.style]}_answer_retry"
+    rounds = 0 if arm.solver_only else limits.rounds
     if protocol.style in ("sequential_light", "sequential_scaled"):
         expected_stages = []
         if not arm.solver_only:
@@ -84,7 +85,7 @@ def _arm_result(protocol, trial, result):
                 expected_stages.extend((("planner", index), ("critic", index)))
                 if index < limits.rounds:
                     expected_stages.append(("solver_feedback", index))
-        expected_stages.append(("solver", limits.rounds))
+        expected_stages.append(("solver", rounds))
     else:
         roles, _ = style_topology(protocol.style)
         final = FINAL_ROLE[protocol.style]
@@ -105,13 +106,13 @@ def _arm_result(protocol, trial, result):
         if result.get("style") != protocol.style:
             raise ValueError("benchmark did not execute the frozen collaboration style")
     if result.get("answer_retry") is True:
-        expected_stages.append((retry_role, limits.rounds))
+        expected_stages.append((retry_role, rounds))
     tokens, retry_tokens = result.get("token_ids"), result.get("retry_token_ids")
     backend = "mlx" if arm.backend == "mlx" else "torch"
     if (result.get("backend") != backend or result.get("cache_policy") != arm.cache
             or result.get("compiled_selection") is not arm.compile_selection
             or "prefill_chunk_size" not in result or result["prefill_chunk_size"] != arm.chunk_size
-            or result.get("solver_only") is not arm.solver_only or result.get("rounds") != limits.rounds
+            or result.get("solver_only") is not arm.solver_only or result.get("rounds") != rounds
             or type(result.get("answer_retry")) is not bool
             or (backend == "torch" and result.get("device") != arm.backend.removeprefix("torch-"))
             or [(s.get("role"), s.get("round")) for s in stages] != expected_stages
@@ -149,7 +150,7 @@ def _arm_result(protocol, trial, result):
             raise ValueError("benchmark prefill work differs from its executed arm")
     final_stage = FINAL_ROLE[protocol.style]
     final_tokens = sum(s.get("output_tokens", 0) for s in stages
-                       if s["role"] == final_stage and s["round"] == limits.rounds)
+                       if s["role"] == final_stage and s["round"] == rounds)
     if final_tokens != len(tokens) or sum(s.get("output_tokens", 0) for s in stages
                                          if s["role"] == retry_role) != len(retry_tokens):
         raise ValueError("benchmark emitted tokens differ from stage accounting")

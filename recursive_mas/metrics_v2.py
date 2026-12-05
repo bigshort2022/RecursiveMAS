@@ -3,7 +3,7 @@ from fractions import Fraction
 import re
 
 from . import math_symbols as sym
-from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, _ParseFailure, _parse, _score
+from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, Score, _ParseFailure, _parse
 
 POLICY = 'strict-math-v2'
 SOLUTION_SET = 'solution_set'
@@ -253,12 +253,15 @@ def score_math(prediction, gold, *, answer_kind=None):
     or the gold is itself an explicit set; otherwise it remains an ordered sequence.
     A parenthesized pair or membership is an interval only when the question requests interval notation;
     a finite set contradicts that request and fails closed instead of changing either meaning.
+    An equation compared with an untyped scalar is unsupported: x = 5 is neither confirmed nor refuted by 5.
     """
     if answer_kind not in (None, SOLUTION_SET, INTERVAL):
         raise ValueError('unknown expected answer kind')
-    if answer_kind is None:
-        gold_status, expected = _parse(gold, _answer, gsm_gold=True)
-        if gold_status == 'ok' and expected[0] == 'set':
-            answer_kind = SOLUTION_SET
-    return _score(prediction, gold, lambda text: _answer(text, answer_kind), gsm_gold=True)
+    gold_status, expected = _parse(gold, lambda text: _answer(text, answer_kind), gsm_gold=True)
+    if answer_kind is None and gold_status == 'ok' and expected[0] == 'set':
+        answer_kind = SOLUTION_SET
+    prediction_status, predicted = _parse(prediction, lambda text: _answer(text, answer_kind))
+    if prediction_status == gold_status == 'ok' and {predicted[0], expected[0]} == {'equation', 'scalar'}:
+        prediction_status = 'unsupported'
+    return Score(prediction_status == gold_status == 'ok' and predicted == expected, prediction_status, gold_status)
 

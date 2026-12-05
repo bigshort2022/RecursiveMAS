@@ -238,7 +238,7 @@ def native_numerics(
 
     def decode(stage, embeds, max_tokens, budget, stop_on_tool):
         model = roles[stage.role]
-        budget.check(embeds.shape[1] + max_tokens)
+        budget.check(embeds.shape[1] + max_tokens - 1)
         eos = _eos_token_id(model.tokenizer)
         started = monotonic()
         counts = {}

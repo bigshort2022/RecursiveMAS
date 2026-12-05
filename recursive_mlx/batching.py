@@ -98,7 +98,7 @@ class BatchStage:
             raise ValueError("batch stage is already prefetched")
         lengths = self._prompt_lengths(prompts)
         width = max(lengths)
-        self._budget.check(width + reserve)
+        self._budget.check(width + max(reserve - 1, 0))
         padding = [width - length for length in lengths]
         if isinstance(prompts[0], mx.array):
             if len(prompts) == 1:

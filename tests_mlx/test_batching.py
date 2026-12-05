@@ -154,7 +154,7 @@ class BatchTests(unittest.TestCase):
             ([], 4, _budget(), "empty"),
             ([[1], []], 4, _budget(), "empty"),
             ([[1], [2]], 4, _budget(max_samples=1), "batch"),
-            ([[1, 2, 3]], 4, _budget(max_context=6), "context"),
+            ([[1, 2, 3]], 4, _budget(max_context=5), "context"),
             ([[1]], 5, _budget(), "token"),
             ([[1]], 0, _budget(), "token"),
             ([[32]], 4, _budget(), "token"),

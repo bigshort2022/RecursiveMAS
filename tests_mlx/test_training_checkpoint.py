@@ -218,17 +218,29 @@ class TrainingCheckpointTests(unittest.TestCase):
         manifest = self.path / "manifest.json"
         valid_state = json.loads(state.read_bytes())
         valid_manifest = json.loads(manifest.read_bytes())
-        for changes in (
-            {"optimizer_state": {"$type": "object", "items": ["os.system", "anything"]}},
-            {"python_rng": [3, [0], None]},
-        ):
-            with self.subTest(changes=changes):
-                altered = json.dumps(valid_state | changes).encode()
-                state.write_bytes(altered)
-                value = valid_manifest | {"files": valid_manifest["files"] | {"state.json": hashlib.sha256(altered).hexdigest()}}
-                manifest.write_text(json.dumps(value))
-                with self.assertRaises(ValueError):
-                    self.load()
+        def write(changes):
+            altered = json.dumps(valid_state | changes).encode()
+            state.write_bytes(altered)
+            value = valid_manifest | {"files": valid_manifest["files"] | {"state.json": hashlib.sha256(altered).hexdigest()}}
+            manifest.write_text(json.dumps(value))
+
+        words = valid_state["python_rng"]["items"][1]["items"]
+
+        def rng(version=3, words=words):
+            # random.getstate(): (version 3, 624 Mersenne Twister words plus a position <= 624, gaussian)
+            return {"$type": "tuple", "items": [version, {"$type": "tuple", "items": words}, None]}
+
+        write({"python_rng": rng()})
+        self.assertEqual(self.load().progress, self.progress)
+        with self.subTest(changes="unknown tagged type"), self.assertRaises(ValueError):
+            write({"optimizer_state": {"$type": "object", "items": ["os.system", "anything"]}})
+            self.load()
+        for name, bad in (("untagged list", [3, [0], None]), ("short word list", rng(words=words[:-1])),
+                          ("position past 624", rng(words=[*words[:-1], 625])),
+                          ("word above 32 bits", rng(words=[2**32, *words[1:]])), ("version", rng(version=2))):
+            with self.subTest(changes=name), self.assertRaisesRegex(ValueError, "invalid Python RNG state"):
+                write({"python_rng": bad})
+                self.load()
 
     def test_warm_start_only_loads_matching_weights_and_leaves_rng_untouched(self):
         warm = self.root / "adapter.safetensors"

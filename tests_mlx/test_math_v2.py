@@ -232,6 +232,26 @@ class ScopedMathTests(unittest.TestCase):
         ], kind=SOLUTION_SET)
         self.assertScores([('-2100', '-2,100', True), (r'1,\!000', '1000', True)])
 
+    def test_unresolved_notation_is_unsupported_and_resolved_forms_keep_their_values(self):
+        # Scientific notation versus the symbol e, a word versus a product of variables, and an equation
+        # versus an untyped scalar are unresolved: no confident verdict either way.
+        for answer, gold in (('2e+1', '20'), ('2e+1', '1+2e'), ('3e-2', '0.03'), ('1e3', '1000'),
+                             ('on', r'\text{no}'), ('dod', r'\text{odd}'), ('odd', r'\text{odd}'), ('xy', 'x*y'),
+                             ('x = 5', '5'), (r'\boxed{x=5}', '5'), ('6', 'x=6')):
+            with self.subTest(answer=answer, gold=gold):
+                score = score_math_v2(answer, gold)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status),
+                                 (False, 'unsupported', 'ok'))
+        for gold in ('no', 'odd', '2e+1'):
+            with self.subTest(gold=gold):
+                self.assertEqual(score_math_v2(gold, gold).gold_status, 'unsupported')
+        self.assertScores([
+            ('2e + 1', '1+2e', True), ('2e', 'e*2', True), ('0.03', '3/100', True), ('1,000', '1000', True),
+            (r'\text{odd}', r'\text{odd}', True), (r'\text{odd}', r'\text{even}', False),
+            ('x*y', 'y*x', True), ('2*x*y', 'x*y+x*y', True), ('x*y', 'x*x', False),
+            ('x=5', 'x = 5', True), ('2x-12=0', 'x=6', True), ('x=5', 'x=6', False), ('5', '10/2', True),
+        ])
+
     def test_v1_remains_scalar_only(self):
         verdict = metrics.score_math(r'\frac34', '3/4')
         self.assertEqual((verdict.correct, verdict.prediction_status), (False, 'unsupported'))

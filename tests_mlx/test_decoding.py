@@ -155,8 +155,10 @@ class DecodingTests(unittest.TestCase):
             run([4, EOS], task="code")
 
     def test_answer_retry_respects_context_budget(self):
+        # A 16-token retry over the retry prompt consumes len(prompt) + 16 - 1 positions.
+        run([4, EOS], max_tokens=2, max_context=len(RETRY_IDS) + 15)
         with self.assertRaisesRegex(ValueError, "context budget"):
-            run([4, EOS], max_tokens=2, max_context=len(RETRY_IDS) + 15)
+            run([4, EOS], max_tokens=2, max_context=len(RETRY_IDS) + 14)
 
 
 if __name__ == "__main__":

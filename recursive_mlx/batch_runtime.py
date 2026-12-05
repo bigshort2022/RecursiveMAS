@@ -39,7 +39,7 @@ def run_batch(roles, inner, outer, questions, budget, *, chat_date, chunk_size, 
         start = time.monotonic()
         inputs = prompts(role, incoming)
         count = budget.limits.latent_steps
-        budget.check(max(x.shape[1] for x in inputs) + count)
+        budget.check(max(x.shape[1] for x in inputs) + count - 1)
         stage = BatchStage(roles[role], budget, chunk_size=chunk_size)
         hidden = stage.prefill(inputs)
         states = []

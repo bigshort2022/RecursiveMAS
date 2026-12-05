@@ -131,11 +131,21 @@ def root(number):
     return {tuple(sorted(factors)): Fraction(outside, number.denominator)}
 
 
+def _letter(token):
+    return len(token) == 1 and token.isascii() and token.isalpha()
+
+
 class Arithmetic:
+    """Bounded exact expressions. Notation that is unresolved between readings is unsupported:
+    a numeral with an exponent part (2e+1 is 20 or 2e + 1) and adjacent letters (a word or a product)."""
+
     def __init__(self, text):
         self.tokens = [_OPERATORS.get(t, t) for t in _TOKEN.findall(text)]
         if len(self.tokens) > _MAX_TOKENS:
             raise _ParseFailure('limit_exceeded')
+        if (any(_NUMERAL.fullmatch(t) and t.strip('0123456789.,') for t in self.tokens)
+                or any(_letter(a) and _letter(b) for a, b in zip(self.tokens, self.tokens[1:]))):
+            raise _ParseFailure('unsupported')
         self.pos = 0
 
     @property

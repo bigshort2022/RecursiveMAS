@@ -47,13 +47,34 @@ class CacheTests(unittest.TestCase):
                                         observe=records.append)
                 self.close(cached, latent_rollout(backend, inner, embeds, steps, budget))
                 self.assertEqual(records[0]["consumed_positions"], 3 + steps - 1)
-        baseline = _greedy(backend, embeds, 4, None, budget)
-        for samples, eos in ((4, baseline[0]), (1, None), (4, None)):
-            records = []
-            cached = _greedy(backend, embeds, samples, eos, budget, cached=True,
-                             observe=records.append)
-            self.assertEqual(cached, _greedy(backend, embeds, samples, eos, budget))
-            self.assertEqual(records[0]["consumed_positions"], 3 + len(cached) - 1)
+            baseline = _greedy(backend, embeds, 4, None, budget)
+            for samples, eos in ((4, baseline[0]), (1, None), (4, None)):
+                with self.subTest(family=family, samples=samples, eos=eos):
+                    records = []
+                    cached = _greedy(backend, embeds, samples, eos, budget, cached=True,
+                                     observe=records.append)
+                    self.assertEqual(cached, _greedy(backend, embeds, samples, eos, budget))
+                    self.assertEqual(records[0]["consumed_positions"], 3 + len(cached) - 1)
+
+    def test_admission_reserves_exactly_the_positions_a_stage_consumes(self):
+        from recursive_mlx.batching import greedy_batch
+
+        backend, inner = tiny_backend(), InnerLink(8)
+        embeds = backend.embed([1, 2, 3])
+        # A latent stage of L steps consumes P + L - 1 positions: the last state is never appended.
+        for steps in (1, 3):
+            with self.subTest(steps=steps):
+                latent_rollout(backend, inner, embeds, steps, Budget(Limits(max_context=3 + steps - 1)))
+                with self.assertRaisesRegex(ValueError, "context budget exceeded"):
+                    latent_rollout(backend, inner, embeds, steps, Budget(Limits(max_context=3 + steps - 2)))
+        with self.assertRaisesRegex(ValueError, "latent steps must be positive"):
+            latent_rollout(backend, inner, embeds, 0, Budget(Limits()))
+        # A batched decode of N tokens consumes P + N - 1 positions: the last token is never appended.
+        for tokens in (1, 4):
+            with self.subTest(tokens=tokens):
+                greedy_batch(backend, [[1, 2, 3]], tokens, None, Budget(Limits(max_context=3 + tokens - 1)))
+                with self.assertRaisesRegex(ValueError, "context budget exceeded"):
+                    greedy_batch(backend, [[1, 2, 3]], tokens, None, Budget(Limits(max_context=3 + tokens - 2)))
 
     def test_owner_and_cancelled_append_do_not_advance_offset(self):
         backend, other = tiny_backend(), tiny_backend()

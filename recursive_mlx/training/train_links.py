@@ -71,7 +71,7 @@ class _Config:
                 raw[key] = _local(path.parent, raw[key], directory=key == "resume")
         cfg = cls(**raw)
         if ((operation == "inner_train" and (type(cfg.role) is not str or not cfg.role))
-                or cfg.task not in ("math", "choice") or cfg.schedule not in ("constant", "cosine")):
+                or cfg.task not in ("math", "choice", "code") or cfg.schedule not in ("constant", "cosine")):
             raise ValueError("unsupported link training role, task or schedule")
         for key, low, high in (("updates", 1, 10_000), ("max_length", 2, 32768), ("batch_size", 1, 32),
                                ("accumulation_steps", 1, 1024), ("rounds", 1, 16), ("max_latent_tokens", 0, 32768),
@@ -438,6 +438,8 @@ def train_links(operation, config_path, output, *, budget, emit):
     if is_inner and cfg.role not in role_names:
         raise ValueError("inner role is not present in the bundle's style")
     styled = style not in ("sequential_light", "sequential_scaled")
+    if cfg.task == "code" and (is_inner or not styled):
+        raise ValueError("the code task family is supported only for mixture, distillation and deliberation outer training")
     endpoints = _bindings(operation, cfg, style)
     estimate = _estimate_bytes(cfg, data, root, endpoints, inner=is_inner, budget=budget)
     if estimate > limit:
