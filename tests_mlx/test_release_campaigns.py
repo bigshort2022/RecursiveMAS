@@ -92,9 +92,13 @@ class ReleaseCampaignTests(unittest.TestCase):
             protocol, output = root / "profile.json", root / "run"
             _protocol(source, protocol, comparison="kv",
                       arms={"baseline": _arm(manifest, cache="uncached"), "candidate": _arm(manifest)})
+            plan = root / "evaluation-plan.json"
+            frozen = _cli(self, "freeze-evaluation", "--protocol", protocol, "--gold", gold,
+                          "--output", plan, "--policy", "strict-math-v2")
             child = subprocess.run([
                 sys.executable, "-B", "-m", "recursive_mlx.benchmark.campaign",
                 "--protocol", str(protocol), "--gold", str(gold), "--output", str(output),
+                "--evaluation-plan", str(plan),
                 "--trial-limit", "2", "--fixture",
             ], text=True, capture_output=True, timeout=240)
             self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
@@ -102,6 +106,22 @@ class ReleaseCampaignTests(unittest.TestCase):
             self.assertEqual((result["qualification"], result["soak"]["status"]), ("synthetic_only", "synthetic_only"))
             score = json.loads((output / "evaluation.json").read_text())
             self.assertEqual(score["timing"]["incomplete_cold_pairs"], 0)
+            legacy_file = root / "legacy-score.json"
+            _cli(self, "qualify", "--protocol", protocol, "--reports", output / "trials",
+                 "--gold", gold, "--output", legacy_file)
+            legacy = json.loads(legacy_file.read_text())
+            self.assertEqual(legacy["observation_id"], score["observation_id"])
+            self.assertEqual(legacy["protocol_id"], score["protocol_id"])
+            self.assertNotEqual(legacy["evaluation_id"], score["evaluation_id"])
+            self.assertEqual(score["evaluator_hash"], frozen["evaluator_hash"])
+            self.assertEqual(score["evaluator_policy"], "strict-math-v2")
+            self.assertNotIn("evaluator_policy", legacy)
+            gold.write_text('{"test":"5"}')
+            invalid = root / "invalid-score.json"
+            failed = _cli(self, "qualify", "--protocol", protocol, "--reports", output / "trials",
+                          "--gold", gold, "--output", invalid, "--evaluation-plan", plan, code=1)
+            self.assertIn("evaluation plan does not match", failed["error"]["message"])
+            self.assertFalse(invalid.exists())
 
     def test_tied_head_float_exception_keeps_exact_artifact_coverage(self):
         from test_quantization import admitted_cpu

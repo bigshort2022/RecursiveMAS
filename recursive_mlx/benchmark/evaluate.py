@@ -12,7 +12,7 @@ from recursive_mlx.results import atomic_json, private_directory
 from recursive_mlx.runner import read_samples
 
 from .measure import _arm_result, _generation_id, _read_json, _residency, _run_identity, _work, recorded_result
-from .protocol import describe_comparison, load_bundles, load_protocol, planned_ids
+from .protocol import _json, _unique, describe_comparison, load_bundles, load_protocol, planned_ids
 from .report import TimingPair, paired_quality, paired_timing
 
 
@@ -140,16 +140,23 @@ def _role_work(result):
     return roles
 
 
-def _scorer(task):
-    return metrics.score_math if task == "math" else metrics.score_choice
+def _scorer(task, policy=metrics.STRICT_POLICY):
+    if policy == metrics.STRICT_POLICY:
+        return metrics.score_math if task == "math" else metrics.score_choice
+    from recursive_mas import metrics_v2
+
+    if task != "math" or policy != metrics_v2.POLICY:
+        raise ValueError("unknown evaluator policy or policy incompatible with task")
+    return metrics_v2.score_math
 
 
-def load_gold(gold_path, protocol):
+def load_gold(gold_path, protocol, *, policy=metrics.STRICT_POLICY):
     """Read gold for every quality prompt; refuse answers the task's strict scorer cannot parse."""
-    gold = _read_json(Path(gold_path))
+    path = Path(gold_path)
+    gold = _read_json(path) if policy == metrics.STRICT_POLICY else _json(path, object_pairs_hook=_unique)
     if not isinstance(gold, dict) or any(not isinstance(v, str) for v in gold.values()):
         raise ValueError("gold must be an independent JSON sample-ID to answer mapping")
-    scorer = _scorer(protocol.task)
+    scorer = _scorer(protocol.task, policy)
     invalid = {}
     for sample in dict.fromkeys(x for block in protocol.warm_blocks for x in block):
         status = scorer(None, gold[sample]).gold_status if sample in gold else "missing"
@@ -162,17 +169,67 @@ def load_gold(gold_path, protocol):
     return gold
 
 
-def evaluate(protocol_path, reports, gold_path, output):
+def _evaluation_binding(protocol, gold, policy):
+    _scorer(protocol.task, policy)
+    evaluator_hash = sha256(metrics.__file__)
+    if policy != metrics.STRICT_POLICY:
+        if protocol.schema != 2:
+            raise ValueError("extended math scoring requires a schema 2 benchmark")
+        from recursive_mas import math_symbols, metrics_v2
+
+        evaluator_hash = identity({
+            "policy": policy,
+            "extractor": evaluator_hash,
+            "domains": sha256(metrics_v2.__file__),
+            "arithmetic": sha256(math_symbols.__file__),
+        })
+    return {"schema": 1, "protocol_id": protocol.id, "task": protocol.task,
+            "gold_hash": identity(gold), "evaluator_policy": policy, "evaluator_hash": evaluator_hash}
+
+
+def freeze_evaluation(protocol_path, gold_path, output, *, policy):
+    """Freeze an independently versioned evaluator and gold before model execution."""
+    protocol = load_protocol(protocol_path)
+    output = Path(output)
+    destination = output.resolve()
+    if (destination in (Path(protocol_path).resolve(), Path(gold_path).resolve(), protocol.input)
+            or any(destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values())):
+        raise ValueError("evaluation plan must be separate from frozen inputs")
+    gold = load_gold(gold_path, protocol, policy=policy)
+    binding = _evaluation_binding(protocol, gold, policy)
+    if output.exists() or output.is_symlink():
+        raise ValueError("evaluation plan output must be new")
+    private_directory(output.parent)
+    atomic_json(output, binding, replace=False)
+    return binding
+
+
+def evaluation_inputs(protocol, gold_path, plan_path=None):
+    plan = _json(Path(plan_path), 1024**2, object_pairs_hook=_unique) if plan_path is not None else None
+    if plan_path is not None and (
+        type(plan) is not dict or not isinstance(plan.get("evaluator_policy"), str)
+    ):
+        raise ValueError("invalid frozen evaluation plan")
+    policy = metrics.STRICT_POLICY if plan is None else plan["evaluator_policy"]
+    gold = load_gold(gold_path, protocol, policy=policy)
+    binding = _evaluation_binding(protocol, gold, policy)
+    if plan is not None and (type(plan.get("schema")) is not int or binding != plan):
+        raise ValueError("evaluation plan does not match protocol, gold or evaluator")
+    return gold, _scorer(protocol.task, policy), binding
+
+
+def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None):
     protocol = load_protocol(protocol_path)
     reports, gold_path, output = Path(reports).resolve(), Path(gold_path).resolve(), Path(output)
     destination = output.resolve()
     if (destination.is_relative_to(reports)
             or destination in (gold_path, protocol.input, Path(protocol_path).resolve())
+            or (evaluation_plan is not None and destination == Path(evaluation_plan).resolve())
             or (protocol.schema == 2 and any(
                 destination.is_relative_to(a.bundle.parent) for a in protocol.arms.values()
             ))):
         raise ValueError("evaluation destination must be separate from inputs")
-    gold = load_gold(gold_path, protocol)
+    gold, evaluator, evaluator_binding = evaluation_inputs(protocol, gold_path, evaluation_plan)
     samples, bundles, comparison = None, None, None
     if protocol.schema == 2:
         samples = {row["id"]: row for row in read_samples(protocol.input, Budget(protocol.limits))}
@@ -184,7 +241,6 @@ def evaluate(protocol_path, reports, gold_path, output):
     observed, warm_summary = _read_arm(reports / "warm", protocol, "warm", **validation)
     runtime_anchor = warm_summary
     has_warm_timing = protocol.schema == 1 or (warm_summary is not None and warm_summary["operation"] is not None)
-    evaluator = _scorer(protocol.task)
     observations, baseline, candidate, blocks, parity_failures = [], {}, {}, [], []
     token_differences, cold_parity_failures = [], []
     split_trials = 0
@@ -254,7 +310,7 @@ def evaluate(protocol_path, reports, gold_path, output):
         cold.append(TimingPair(sample, *times))
     warmups = sum(all(f"warm:-1:{i}:{arm}" in observed for arm in protocol.arms)
                   for i in range(len(protocol.warmups))) if has_warm_timing else 0
-    evaluator_hash = sha256(metrics.__file__)
+    evaluator_hash = evaluator_binding["evaluator_hash"]
     result = {
         "schema": protocol.schema,
         "evaluation_id": EvaluationReference(
@@ -274,6 +330,9 @@ def evaluate(protocol_path, reports, gold_path, output):
         "release_evidence": {"resource_soak": "not_established", "training": "not_established"},
         "cpp": "not_compared_no_residual_dispatch_evidence",
     }
+    if evaluation_plan is not None:
+        result["evaluation_plan_id"] = identity(evaluator_binding)
+        result["evaluator_policy"] = evaluator_binding["evaluator_policy"]
     if protocol.schema == 2:
         if result["timing"]["status"] == "pass" and (
             not protocol.exact or parity_failures or cold_parity_failures

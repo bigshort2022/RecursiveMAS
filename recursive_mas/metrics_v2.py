@@ -1,0 +1,232 @@
+"""Opt-in bounded exact MATH scorer; v1 byte identity remains unchanged."""
+from fractions import Fraction
+import re
+
+from . import math_symbols as sym
+from .metrics import _MAX_DEPTH, _MAX_EXPRESSION, _ParseFailure, _score
+
+POLICY = 'strict-math-v2'
+_WORDS = re.compile(r'[A-Za-z]+(?: [A-Za-z]+){0,5}|\([A-Z]\)')
+_TEXT = re.compile(r'\\(?:text|mbox)\{([^{}]{1,64})\}')
+_UNIT_TAIL = re.compile(r'\\(?:text|mbox)\{([^{}]{1,40})\}(?:\^(?:([23])|\{([23])\}))?\s*$')
+_RADIX = re.compile(r'([+-]?[0-9]+)_\{?([0-9]{1,2})\}?')
+_MIXED = re.compile(r'([+-]?[0-9]+)\s*(\\(?:[dt]?frac)\{[0-9]+\}\{[0-9]+\})')
+_ARRAY = re.compile(r'\\begin\{(p?matrix|bmatrix|Bmatrix)\}(.+)\\end\{\1\}', re.DOTALL)
+_MEMBERSHIP = re.compile(r'([A-Za-z])\s*\\in(?![A-Za-z])\s*(.+)', re.DOTALL)
+_PAIR_LIMIT = 24
+_UNITS = {
+    'degree': ('degree', 1), 'degrees': ('degree', 1),
+    'inch': ('inch', 1), 'inches': ('inch', 1), 'square inches': ('inch', 2),
+    'cm': ('cm', 1), 'feet': ('foot', 1), 'foot': ('foot', 1),
+    'cent': ('cent', 1), 'cents': ('cent', 1),
+}
+
+
+def _parts(text, separator):
+    chunks = []
+    depth = start = i = 0
+    while i < len(text):
+        if depth == 0 and text.startswith(separator, i):
+            chunks.append(text[start:i].strip())
+            if len(chunks) >= _PAIR_LIMIT:
+                raise _ParseFailure('limit_exceeded')
+            i += len(separator)
+            start = i
+            continue
+        char = text[i]
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+        if depth < 0:
+            raise _ParseFailure('malformed')
+        if depth > _MAX_DEPTH:
+            raise _ParseFailure('limit_exceeded')
+        i += 1
+    if depth:
+        raise _ParseFailure('malformed')
+    chunks.append(text[start:].strip())
+    if not all(chunks):
+        raise _ParseFailure('malformed')
+    return chunks
+
+
+def _format(text):
+    text = re.sub(r'\\(?:left|right)(?=\s*[()\[\]])\s*', '', text)
+    text = re.sub(r'(?<=,)[ \t]*\\![ \t]*(?=\d{3}(?:\D|$))', '', text)
+    return text.replace('π', r'\pi ').replace('±', r'\pm')
+
+def _value(text):
+    if mixed := _MIXED.fullmatch(text):
+        whole, fractional = mixed.groups()
+        part = sym.rational(sym.Arithmetic(fractional).parse())
+        if not 0 < part < 1:
+            raise _ParseFailure('malformed')
+        return sym.constant(int(whole) - part if whole.startswith('-') else int(whole) + part)
+    return sym.Arithmetic(text).parse()
+
+
+def _scalar(text):
+    return 'scalar', sym.key(_value(text))
+
+
+def _encloses(text):
+    level = 0
+    for i, char in enumerate(text):
+        level += int(char == '(') - int(char == ')')
+        if level == 0:
+            return i == len(text) - 1
+    return False
+
+
+def _endpoint(text):
+    if text in (r'-\infty', r'\infty', r'+\infty'):
+        return ('infinity', -1 if text.startswith('-') else 1)
+    return _scalar(text)
+
+
+def _bound_order(bound):
+    if bound[0] == 'infinity':
+        return bound[1], Fraction(0)
+    return 0, sym.rational(dict(bound[1]))
+
+
+def _interval(text):
+    if text[:1] not in ('(', '[') or text[-1:] not in (')', ']'):
+        raise _ParseFailure('unsupported')
+    ends = _parts(text[1:-1], ',')
+    if len(ends) != 2:
+        raise _ParseFailure('unsupported')
+    left, right = map(_endpoint, ends)
+    lower_closed, upper_closed = text[0] == '[', text[-1] == ']'
+    if (left[0] == 'infinity' and (left[1] != -1 or lower_closed)
+            or right[0] == 'infinity' and (right[1] != 1 or upper_closed)):
+        raise _ParseFailure('malformed')
+    try:
+        lo, hi = _bound_order(left), _bound_order(right)
+    except _ParseFailure:
+        # Exact symbolic endpoints may be compared structurally, never sorted by an approximation.
+        pass
+    else:
+        if lo > hi or lo == hi and not (lower_closed and upper_closed):
+            raise _ParseFailure('malformed')
+    return left, right, lower_closed, upper_closed
+
+
+def _intervals(pieces):
+    rows = [_interval(piece) for piece in pieces]
+    if len(rows) == 1:
+        return 'intervals', tuple(rows)
+    merged = []
+    for left, right, lc, rc in sorted(rows, key=lambda row: (_bound_order(row[0]), not row[2])):
+        if merged:
+            old_left, old_right, old_lc, old_rc = merged[-1]
+            lower, old_upper = _bound_order(left), _bound_order(old_right)
+            if lower < old_upper or lower == old_upper and (old_rc or lc):
+                upper = _bound_order(right)
+                if upper > old_upper:
+                    merged[-1] = old_left, right, old_lc, rc
+                elif upper == old_upper:
+                    merged[-1] = old_left, right, old_lc, old_rc or rc
+                continue
+        merged.append((left, right, lc, rc))
+    return 'intervals', tuple(merged)
+
+
+def _set(text):
+    values = set()
+    for item in _parts(text, ','):
+        if item.count(r'\pm') > 1:
+            raise _ParseFailure('ambiguous')
+        signs = ('+', '-') if r'\pm' in item else ('+',)
+        for sign in signs:
+            values.add(_scalar(item.replace(r'\pm', sign)))
+    return 'set', frozenset(values)
+
+
+def _matrix(body):
+    rows = tuple(tuple(_scalar(value) for value in _parts(row, '&')) for row in _parts(body, r'\\'))
+    if any(len(row) != len(rows[0]) for row in rows):
+        raise _ParseFailure('malformed')
+    return 'matrix', rows
+
+
+def _equation(left, right):
+    polynomial = sym.add(_value(left), _value(right), -1)
+    if not polynomial or polynomial.keys() == {()}:
+        raise _ParseFailure('unsupported')
+    # Only scalar rational rescaling preserves the explicitly supported real polynomial equation domain.
+    _, first = min(polynomial.items())
+    return 'equation', sym.key(sym.scale(polynomial, 1 / first))
+
+
+def _answer(raw):
+    text = _format(raw)
+    if len(text) > _MAX_EXPRESSION:
+        raise _ParseFailure('limit_exceeded')
+    if matrix := _ARRAY.fullmatch(text):
+        return _matrix(matrix[2])
+    if member := _MEMBERSHIP.fullmatch(text):
+        return 'membership', member[1], _intervals(_parts(member[2], r'\cup'))
+    if text.startswith(r'\{') and text.endswith(r'\}'):
+        return _set(text[2:-2])
+    if r'\pm' in text:
+        return _set(text)
+    if r'\cup' in text or text.startswith('[') or text.endswith(']') or r'\infty' in text:
+        return _intervals(_parts(text, r'\cup'))
+    if text.startswith('(') and text.endswith(')') and _encloses(text):
+        items = _parts(text[1:-1], ',')
+        if len(items) > 1:
+            return 'ordered', tuple(map(_scalar, items))
+    if radix := _RADIX.fullmatch(text):
+        digits, base = radix.groups()
+        if ('{' in text) != ('}' in text) or not 2 <= int(base) <= 10 or len(digits) > 128:
+            raise _ParseFailure('unsupported')
+        try:
+            return 'radix', int(base), int(digits, int(base))
+        except ValueError as exc:
+            raise _ParseFailure('malformed') from exc
+    if label := _TEXT.fullmatch(text):
+        value = ' '.join(label[1].split())
+        if not _WORDS.fullmatch(value):
+            raise _ParseFailure('unsupported')
+        return 'text', value
+    if re.fullmatch(r'[A-Z][a-z]+(?: [A-Z][a-z]+){0,3}|\([A-Z]\)', text):
+        return 'text', text
+    if text.startswith(r'\$'):
+        return 'quantity', 'USD', 1, _scalar(text[2:])
+    if text.endswith(r'^\circ'):
+        return 'quantity', 'degree', 1, _scalar(text[:-6])
+    if unit := _UNIT_TAIL.search(text):
+        name = ' '.join(unit[1].lower().split())
+        if name not in _UNITS:
+            raise _ParseFailure('unsupported')
+        dimension, default = _UNITS[name]
+        exponent = unit[2] or unit[3]
+        if exponent and default != 1:
+            raise _ParseFailure('ambiguous')
+        return 'quantity', dimension, int(exponent) if exponent else default, _scalar(text[:unit.start()].strip())
+    if re.match(r'^\\cot(?:\s|\()', text):
+        argument = text[len(r'\cot'):].strip()
+        return 'cot', _scalar(argument)
+    if '=' in text:
+        items = _parts(text, '=')
+        if len(items) != 2:
+            raise _ParseFailure('ambiguous')
+        return _equation(*items)
+    # Parse valid grouped numerals as scalar before considering a loose comma-separated list.
+    if ',' in text and not re.fullmatch(r'[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?', text):
+        items = _parts(text, ',')
+        if len(items) > 1:
+            return 'list', tuple(map(_scalar, items))
+    return _scalar(text)
+
+
+def score_math(prediction, gold):
+    """Compare exact values in admitted domains; unknown syntax does not score."""
+    return _score(prediction, gold, _answer, gsm_gold=True)
+
+
+def classify_gold(gold):
+    """Coverage without inspecting or scoring any prediction."""
+    return score_math(None, gold).gold_status

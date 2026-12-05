@@ -29,7 +29,7 @@ def sync_directory(path):
         os.close(directory)
 
 
-def atomic_json(path, data):
+def atomic_json(path, data, *, replace=True):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
@@ -40,7 +40,10 @@ def atomic_json(path, data):
                 raise OSError("short receipt write")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        if replace:
+            os.replace(name, path)
+        else:
+            os.link(name, path)
         try:
             sync_directory(path.parent)
         except OSError as exc:

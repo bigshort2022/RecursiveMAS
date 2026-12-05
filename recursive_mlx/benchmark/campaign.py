@@ -8,7 +8,7 @@ from pathlib import Path
 
 from recursive_mlx.results import private_directory
 
-from .evaluate import load_gold
+from .evaluate import evaluation_inputs
 from .protocol import load_protocol
 
 
@@ -16,6 +16,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol', required=True, type=Path)
     parser.add_argument('--gold', required=True, type=Path)
+    parser.add_argument('--evaluation-plan', type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--trial-limit', type=int, required=True)
     parser.add_argument('--fixture', action='store_true', help='Allow a synthetic-only short smoke campaign.')
@@ -31,12 +32,14 @@ def main(argv=None):
                              or sum(map(len, protocol.warm_blocks)) < 100 or len(protocol.cold_prompts) < 10):
         parser.error('real campaigns require the predeclared minimum warmups, blocks, prompts and cold pairs')
     try:
-        load_gold(args.gold, protocol)
+        evaluation_inputs(protocol, args.gold, args.evaluation_plan)
     except ValueError as exc:
         parser.error(str(exc))
     destination = args.output.absolute()
     inputs = (args.protocol.resolve(), args.gold.resolve(), protocol.input,
               *(arm.bundle.parent for arm in protocol.arms.values()))
+    if args.evaluation_plan is not None:
+        inputs += (args.evaluation_plan.resolve(),)
     target = destination.resolve()
     if any(target.is_relative_to(p) or p.is_relative_to(target) for p in inputs):
         parser.error('campaign output cannot overlap frozen inputs')
@@ -67,8 +70,9 @@ def main(argv=None):
                 '--cold-trial', f'{index}:{arm}')
     reliability = run('soak', *common, '--output', destination / 'soak',
                       '--duration-s', duration, '--trial-limit', args.trial_limit)
+    scoring = ('--evaluation-plan', args.evaluation_plan) if args.evaluation_plan is not None else ()
     evaluation = run('qualify', '--protocol', args.protocol, '--reports', trials, '--gold', args.gold,
-                     '--output', destination / 'evaluation.json')
+                     '--output', destination / 'evaluation.json', *scoring)
     print(json.dumps({'evaluation': evaluation, 'soak': reliability,
                       'qualification': 'synthetic_only' if args.fixture else 'requires_independent_gates'}))
     return int(not args.fixture and reliability['status'] != 'completed_duration')

@@ -29,7 +29,20 @@ V2 records host graph/enqueue wall time and wall time spent in synchronization s
 Use `recursive-mas-mlx soak --protocol … --output … --arm candidate --duration-s 1800 --trial-limit … --allow-unqualified` with the same frozen limits and budget flags.
 The protocol `timeout_s` is one absolute deadline set before model load, so it must cover the measured load, compilation, warmup, the full requested soak and teardown, not just the soak duration; a deadline that only barely exceeds the soak will truthfully time out. It rotates through frozen warm prompts with fresh stage state and durable receipts, samples pressure under the lease, and reports an inconclusive trial cap rather than reducing duration. Its repetitions never increase independent quality N. `python -m recursive_mlx.benchmark.campaign` runs the predeclared warm/cold/soak sequence and scores only afterward.
 
-Gold is read only by `qualify`. It records independent evaluator identity, parse coverage, missing/failed observations, exact paired quality bounds, and block-resampled timing intervals. A 50-prompt zero-loss canary cannot prove 1-point non-inferiority.
+Gold is read only by evaluation preflight and scoring, never by the inference worker. Scoring records independent evaluator identity, parse coverage, missing/failed observations, exact paired quality bounds, and block-resampled timing intervals. A 50-prompt zero-loss canary cannot prove 1-point non-inferiority.
 The 100-prompt campaign minimum bounds the timing workload only, so such a campaign may return inconclusive.
 A joint quality/speed claim needs at least 299 distinct eligible paired quality observations even with zero losses, and more when losses occur; 299 does not guarantee qualification.
 Repeated trials, warmups and soak repetitions never add quality observations, and passing timing is reported inconclusive while quality is not a pass. Release also needs approved numerics, recovery, training, resource and soak evidence. No profile is promoted by synthetic tests, a latency-only claim, or repeated deterministic answers. C++ was not compared: there is no real exposed residual-dispatch result to justify a native candidate.
+
+## Prospective evaluation plan
+
+Without an evaluation plan, `qualify` keeps the original `strict-exact-v1` scorer and identity. To elect the richer math grammar, freeze it alongside a schema 2 generation protocol, before generating:
+
+```sh
+recursive-mas-mlx freeze-evaluation --protocol /approved/protocol.json --gold /approved/gold.json \
+  --policy strict-math-v2 --output /private/evaluation-plan.json
+recursive-mas-mlx qualify --protocol /approved/protocol.json --reports /private/campaign/trials \
+  --gold /approved/gold.json --evaluation-plan /private/evaluation-plan.json --output /private/score.json
+```
+
+Pass the same `--evaluation-plan` to `python -m recursive_mlx.benchmark.campaign` when it owns the run. The plan binds the exact protocol, gold mapping, selected policy and hashes of all scorer sources. Mismatches or unsupported scored gold fail before campaign inference. Scorer changes do not modify generation identity, receipts, or the legacy scorer; write new reports and do not present rescoring as a fresh qualification run.

@@ -53,6 +53,12 @@ def parser():
     qualify.add_argument("--reports", type=Path, required=True)
     qualify.add_argument("--gold", type=Path, required=True)
     qualify.add_argument("--output", type=Path, required=True)
+    qualify.add_argument("--evaluation-plan", type=Path, help="Use a previously frozen evaluator and gold binding.")
+    freeze = sub.add_parser("freeze-evaluation", help="Bind a scorer and gold to a protocol without loading models.")
+    freeze.add_argument("--protocol", type=Path, required=True)
+    freeze.add_argument("--gold", type=Path, required=True)
+    freeze.add_argument("--output", type=Path, required=True)
+    freeze.add_argument("--policy", required=True, choices=("strict-exact-v1", "strict-math-v2"))
     for command in ("train-role", "train-inner", "train-outer"):
         trainer = sub.add_parser(command, help="Train under the owned local worker.")
         trainer.add_argument("--config", type=Path, required=True)
@@ -201,7 +207,11 @@ def main(argv=None):
         elif args.command == "qualify":
             from .benchmark.evaluate import evaluate
 
-            out = evaluate(args.protocol, args.reports, args.gold, args.output)
+            out = evaluate(args.protocol, args.reports, args.gold, args.output, evaluation_plan=args.evaluation_plan)
+        elif args.command == "freeze-evaluation":
+            from .benchmark.evaluate import freeze_evaluation
+
+            out = freeze_evaluation(args.protocol, args.gold, args.output, policy=args.policy)
         else:
             from .controller import run
 
