@@ -99,7 +99,7 @@ def _model_initializer(config, bits):
     return 4 * (layers * (attention + mlp + 2 * width) + (2 - tied) * vocab * width + width + 8 * (width + ff + vocab))
 
 
-def _weight_plan(directory, files, config, bits, budget):
+def _weight_plan(directory, files, config, bits, budget, keep_float=frozenset()):
     """Inspect local safetensors headers, never opening a tensor into MLX."""
     from safetensors import SafetensorError, safe_open
 
@@ -167,7 +167,8 @@ def _weight_plan(directory, files, config, bits, budget):
             _, dtype, shape = packed[name.rpartition(".")[0]]
         itemsize = _FLOAT_DTYPES[dtype]
         float_bytes += prod(shape) * itemsize
-        if bits is not None and name.endswith(".weight") and len(shape) == 2 and not shape[-1] % _GROUP_SIZE:
+        if (bits is not None and name.endswith(".weight") and len(shape) == 2 and not shape[-1] % _GROUP_SIZE
+                and name.rpartition(".")[0] not in keep_float):
             output_bytes += shape[0] * (shape[1] * bits // 8 + 2 * itemsize * (shape[1] // _GROUP_SIZE))
         else:
             output_bytes += prod(shape) * itemsize
@@ -196,7 +197,7 @@ def _copy_checked(source, staged, digest, budget):
         raise ValueError("fusion input changed during staging")
 
 
-def _geometry(backend, *, bits=None, weights=None, directory=None):
+def _geometry(backend, *, bits=None, weights=None, directory=None, float_embedding=False):
     import mlx.core as mx
     import mlx.nn as nn
 
@@ -219,7 +220,7 @@ def _geometry(backend, *, bits=None, weights=None, directory=None):
         if (isinstance(embedding, nn.QuantizedEmbedding) or duplicate.dtype != embedding.weight.dtype
                 or duplicate.shape != embedding.weight.shape or not mx.array_equal(duplicate, embedding.weight).item()):
             raise ValueError("tied lm_head disagrees with the source embedding")
-    if bits is not None and not isinstance(embedding, nn.QuantizedEmbedding):
+    if bits is not None and not float_embedding and not isinstance(embedding, nn.QuantizedEmbedding):
         raise ValueError("requested affine fusion output did not quantize its embedding")
     return width, vocab, tied
 
@@ -345,15 +346,20 @@ def fuse_base(base, adapter, destination, *, bits, budget, emit):
     config = _validate_metadata(base, source_files, allow_quantized=True)
     initializer = _model_initializer(config, bits)
     source_quant = config.get("quantization")
+    keep_float = frozenset()
     if _CONVERSION in source_files:
         conversion = _report_file(base / _CONVERSION)
+        exceptions = conversion.get("float_exceptions")
         if (source_quant is None or conversion.get("kind") != "quantized_base"
                 or conversion.get("quantization") != source_quant or conversion.get("model_type") != config["model_type"]
-                or conversion.get("files") != {k: v for k, v in source_files.items() if k != _CONVERSION}):
+                or conversion.get("files") != {k: v for k, v in source_files.items() if k != _CONVERSION}
+                or type(exceptions) is not list or any(type(name) is not str for name in exceptions)):
             raise ValueError("base conversion provenance does not match the source inventory")
+        keep_float = frozenset(exceptions)
     base_id = artifacts.base_identity_from_files(source_files)
     proof, adapter_manifest_sha256 = _adapter_record(adapter, base_id.model_sha256, budget)
-    weight_map, packed, source_bytes, float_bytes, output_bytes = _weight_plan(base, source_files, config, bits, budget)
+    weight_map, packed, source_bytes, float_bytes, output_bytes = _weight_plan(
+        base, source_files, config, bits, budget, keep_float)
     tensors = proof["tensors"]
     targets = proof["loader"]["lora_parameters"]["keys"]
     adapter_bytes = 4 * sum(prod(row["shape"]) for row in tensors.values())
@@ -407,7 +413,9 @@ def fuse_base(base, adapter, destination, *, bits, budget, emit):
         config.pop("quantization_config", None)
         if bits is not None:
             budget.check()
-            _, config = quantize_model(loaded.model, config, group_size=_GROUP_SIZE, bits=bits, mode="affine")
+            predicate = (lambda path, _: path not in keep_float) if keep_float else None
+            _, config = quantize_model(loaded.model, config, group_size=_GROUP_SIZE, bits=bits, mode="affine",
+                                       quant_predicate=predicate)
         for name in shards:
             (stage / name).unlink()
         budget.check()
@@ -416,12 +424,12 @@ def fuse_base(base, adapter, destination, *, bits, budget, emit):
         atomic_json(stage / "config.json", config)
         budget.check()
         reloaded = load_backend(stage)
-        if _geometry(reloaded, bits=bits) != (width, vocab, tied):
+        if _geometry(reloaded, bits=bits, float_embedding="model.embed_tokens" in keep_float) != (width, vocab, tied):
             raise ValueError("logical model geometry changed during fusion reload")
         if _tokenizer_probe(reloaded.tokenizer) != vocab_probe:
             raise ValueError("tokenizer behavior changed during fusion")
         modules, coverage = (_float_coverage(reloaded.model, layout) if bits is None
-                             else _coverage(reloaded.model, layout, bits))
+                             else _coverage(reloaded.model, layout, bits, keep_float=keep_float))
         smoke = _smoke(reloaded, vocab_probe, budget)
         del reloaded
         peak = mx.get_peak_memory()
@@ -450,7 +458,7 @@ def fuse_base(base, adapter, destination, *, bits, budget, emit):
             "memory_floor_bytes": memory_floor, "peak_mlx_bytes": peak,
             "fuser_sha256": artifacts.file_sha256(__file__, budget=budget),
             "versions": {name: version(name) for name in ("mlx", "mlx-lm", "safetensors", "transformers", "tokenizers")},
-            "targets": targets, "source_quantization": source_quant,
+            "targets": targets, "source_quantization": source_quant, "float_exceptions": sorted(keep_float),
             "smoke": smoke, "modules": modules, "coverage": coverage,
         }
         atomic_json(stage / MANIFEST, report)

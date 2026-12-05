@@ -13,7 +13,7 @@ Freeze one comparison and held-out input before running. Schema 2 takes `input`,
 | `pytorch` | Same local float sequential-light bundle, uncached, eager greedy and same limits. Set `baseline.backend` to `torch-cpu` or `torch-mps`; candidate defaults to `mlx`. CPU vs Metal is a same-host backend/device comparison, not a language speedup. The Torch arm is pinned to intra-op=1 and inter-op=1 threads, so `torch-cpu` is a constrained single-thread diagnostic/reference baseline, not representative tuned PyTorch CPU performance; `qualify` records this as `pytorch_baseline` from the run's runtime identity. Its ratios describe only those exact configurations, and a C++ decision still needs an identical-work comparison against optimized Python MLX. |
 
 Only identical-work comparisons (`compile`, `chunk`, `pytorch`, and `kv` between exact cache policies) can reach a timing `pass`.
-Changed-work comparisons (`kv4`/`kv8`, `affine`, `lora`, `fused`, `single_solver`) report timing as descriptive only: `qualify` keeps their timing `inconclusive` even when the ratios meet the thresholds.
+Changed-work comparisons (`kv4`/`kv8`, `affine`, `lora`, `fused`, `single_solver`) report timing as descriptive only: `qualify` reports their timing `inconclusive` whether the ratios meet or miss the thresholds, and the measured ratios stay in the report.
 
 ```sh
 recursive-mas-mlx benchmark --protocol /approved/protocol.json --output /private/campaign/warm \
@@ -28,11 +28,14 @@ V2 records host graph/enqueue wall time and wall time spent in synchronization s
 
 Use `recursive-mas-mlx soak --protocol … --output … --arm candidate --duration-s 1800 --trial-limit … --allow-unqualified` with the same frozen limits and budget flags.
 The protocol `timeout_s` is one absolute deadline set before model load, so it must cover the measured load, compilation, warmup, the full requested soak and teardown, not just the soak duration; a deadline that only barely exceeds the soak will truthfully time out. It rotates through frozen warm prompts with fresh stage state and durable receipts, samples pressure under the lease, and reports an inconclusive trial cap rather than reducing duration. Its repetitions never increase independent quality N. `python -m recursive_mlx.benchmark.campaign` runs the predeclared warm/cold/soak sequence and scores only afterward.
+A real campaign prints its `gates` (quality, timing, parity and soak) and exits nonzero unless every one passes; `evaluation.json` and the soak record stay on disk either way. Passing them reports `requires_independent_gates`, never qualified: held-out, training and other release gates remain separate. Fixture campaigns stay report-only and exit 0. `qualify` itself only writes the report.
+A `torch-mps` reference arm is capped by the MPS allocator's own per-process limit at the memory budget. MLX counters cannot see those allocations, so each trial also adds the MPS driver total sampled after it to the MLX peak before checking the budget, and `trials.json` records it as `torch_mps_memory` with scope `sampled_after_each_trial_not_peak`; it is a lower bound, not a measured peak.
 
 Gold is read only by evaluation preflight and scoring, never by the inference worker. Scoring records independent evaluator identity, parse coverage, missing/failed observations, exact paired quality bounds, and block-resampled timing intervals. A 50-prompt zero-loss canary cannot prove 1-point non-inferiority.
 The 100-prompt campaign minimum bounds the timing workload only, so such a campaign may return inconclusive.
 A joint quality/speed claim needs at least 299 distinct eligible paired quality observations even with zero losses, and more when losses occur; 299 does not guarantee qualification.
-Repeated trials, warmups and soak repetitions never add quality observations, and passing timing is reported inconclusive while quality is not a pass. Release also needs approved numerics, recovery, training, resource and soak evidence. No profile is promoted by synthetic tests, a latency-only claim, or repeated deterministic answers. C++ was not compared: there is no real exposed residual-dispatch result to justify a native candidate.
+Repeated trials, warmups and soak repetitions never add quality observations.
+Ineligible evidence (quality not a pass, changed or non-exact work, warm or cold parity failures, or a chunk comparison without split prefill) gives no formal latency verdict in either direction: timing that would pass or fail is reported `inconclusive`, and its speedup ratios and intervals remain in the report, so a slower candidate is still visible as slower. Release also needs approved numerics, recovery, training, resource and soak evidence. No profile is promoted by synthetic tests, a latency-only claim, or repeated deterministic answers. C++ was not compared: there is no real exposed residual-dispatch result to justify a native candidate.
 
 ## Prospective evaluation plan
 
@@ -63,6 +66,8 @@ A parenthesized pair, or `x \in …`, is read as an interval only when the froze
 A question that states conflicting kinds declares none, so ordered semantics are kept.
 Freezing, campaign preflight and `qualify` validate each gold under the same declared kind that scores it, so a gold that is not a valid interval for an interval-notation question, or a finite set given for one, is refused before inference or output.
 Predictions never decide the answer kind.
-A unit, currency, degree or percent marker binds only one signed product term, and `\cot` only one argument (a braced or parenthesized group or a single atom), so `1 + 5\%`, `90 - 30^\circ` and `\cot 1 + 1` are refused rather than read as one quantity.
+A unit, currency, degree or percent marker binds only one signed product term, and `\cot` only one argument (a braced or parenthesized group or a single atom without a power), so `1 + 5\%`, `90 - 30^\circ`, `\cot 1 + 1`, `\cot(2)^2` and `\cot x^2` are refused rather than read as one quantity; the cotangent of a square is written `\cot(x^2)`.
+An unbraced exponent is one digit, as in TeX: `x^23` and `2^10` are refused as ambiguous, while `x^{23}`, `2^{10}` and `2^(10)` are exact. A divisor never starts a mixed number, so `1/2\frac{1}{2}` is refused like `1/2\sqrt{2}`; `1/(2\frac{1}{2})` is 2/5.
+When the frozen question declares a solution set, commas separate solutions before any thousands reading (`-2,100` is {-2, 100}); `,\!` remains explicit thousands notation.
 A comma between a digit and exactly three digits is read as a thousands separator in a whole numeral; where it could instead separate list, tuple or set items, as in `2,500+1` or `(1,000, 2)`, the answer is refused as ambiguous.
 Interval endpoints are not ambiguous this way, because an interval has exactly two: `(12,102)` is the interval from 12 to 102, and extra commas fail the two-endpoint rule.

@@ -180,17 +180,21 @@ class Arithmetic:
             raise _ParseFailure('ambiguous')
         return constant(int(whole) + rational(part))
 
-    def signed(self, depth, exponent=False):
+    def signed(self, depth, exponent=False, mixed=True):
+        """One signed atom. An unbraced exponent is a single digit (TeX's one-token argument);
+        a mixed number is never read inside an exponent or as a divisor."""
         if depth > _MAX_DEPTH:
             raise _ParseFailure('limit_exceeded')
         token = self.token
         if token in ('+', '-'):
             self.take()
-            return scale(self.signed(depth + 1, exponent), -1 if token == '-' else 1)
+            return scale(self.signed(depth + 1, exponent, mixed), -1 if token == '-' else 1)
         if _NUMERAL.fullmatch(token):
             numeral = self.take()
-            mixed = self.token == r'\frac' and not exponent
-            value = self.mixed(numeral, depth) if mixed else constant(_number(numeral))
+            if exponent and len(numeral) > 1:
+                raise _ParseFailure('ambiguous')
+            is_mixed = self.token == r'\frac' and mixed and not exponent
+            value = self.mixed(numeral, depth) if is_mixed else constant(_number(numeral))
         elif token == '(':
             value = self.group('(', ')', depth)
         elif token == r'\frac':
@@ -224,7 +228,7 @@ class Arithmetic:
         while token := self.token:
             if token in ('*', '/'):
                 self.take()
-                rhs = self.signed(depth)
+                rhs = self.signed(depth, mixed=token != '/')
                 if token == '/' and self.implicit_factor(self.token):
                     raise _ParseFailure('ambiguous')
                 value = mul(value, rhs if token == '*' else inverse(rhs))
@@ -258,5 +262,16 @@ class Arithmetic:
         return self._whole(lambda: self.product(0), 'ambiguous')
 
     def argument(self):
-        """One TeX function argument: a braced group or a single (possibly powered) atom with nothing after it."""
-        return self._whole(lambda: self.group('{', '}', 0) if self.token == '{' else self.signed(0), 'ambiguous')
+        """One function argument: a braced or parenthesized group, or a single unpowered atom.
+
+        Nothing may follow it, so a power after the argument, as in cot(2)^2, is refused as ambiguous.
+        """
+        def one():
+            if self.token in ('{', '('):
+                return self.group(self.token, '}' if self.token == '{' else ')', 0)
+            start = self.pos
+            value = self.signed(0)
+            if '^' in self.tokens[start:self.pos]:
+                raise _ParseFailure('ambiguous')
+            return value
+        return self._whole(one, 'ambiguous')

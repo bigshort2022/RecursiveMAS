@@ -66,10 +66,11 @@ class FakeMLX:
     """
 
     def __init__(self, texts, stop_after=None, stdout=None, work=True, raises=None,
-                 grader=GRADER_SHA):
+                 grader=GRADER_SHA, schema=1):
         self.texts = texts  # sample id -> output text
         self.stop_after = stop_after  # samples computed before a simulated TimeoutError
         self.stdout, self.work, self.raises, self.grader = stdout, work, raises, grader
+        self.schema = schema
         self.calls = []
         self.computed = []  # (output dir name, sample id)
 
@@ -115,6 +116,10 @@ class FakeMLX:
             "enable_thinking": False,
             "chat_date": opts.get("--chat-date"),
         }
+        if self.schema == 2:
+            # Schema 2 runs bind no legacy grader file; they are scored by the current evaluator.
+            run_id["schema"] = 2
+            del run_id["runtime"]["source"][evaluate.GRADER_SOURCE]
         output = Path(opts["--output"])
         try:
             receipts = Receipts(output, run_id)
@@ -264,6 +269,35 @@ class EvaluateTestCase(unittest.TestCase):
 
     def verify_error(self, code):
         return self.assertError(code, verify.verify, "baseline", self.root)
+
+
+class SchemaTwoScoringTest(EvaluateTestCase):
+    def evaluator_digest(self):
+        # The independent evaluator identity: sha256 over each grading source file's sha256 digest.
+        from recursive_mas import answers
+
+        digest = hashlib.sha256()
+        for path in (answer_grading.__file__, answers.__file__):
+            digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
+        return digest.hexdigest()
+
+    def test_schema_two_runs_are_scored_by_the_current_independent_evaluator(self):
+        self.evaluate(fake=FakeMLX(self.texts, schema=2))
+        math = self.score("math500")
+        # The fixture outputs answer 9, p-q and 14/3 correctly and 6 and Evelyn wrongly.
+        self.assertEqual((math["correct"], math["accuracy"]), (3, "0.6000"))
+        self.assertEqual(math["evaluator_sha256"], self.evaluator_digest())
+        self.assertIn("evaluation_id", math)
+        receipt = verify.verify("baseline", self.root)
+        self.assertEqual(receipt["details"]["sets"]["math500"]["evaluator_sha256"], self.evaluator_digest())
+        with mock.patch.object(evaluate, "legacy_grader_sha256", lambda: "0" * 64):
+            verify.verify("baseline", self.root)
+
+    def test_schema_two_score_is_refused_after_the_evaluator_changes(self):
+        self.evaluate(fake=FakeMLX(self.texts, schema=2))
+        with mock.patch.object(evaluate, "grader_sha256", lambda: "0" * 64):
+            message = self.verify_error("score_mismatch")
+        self.assertIn("evaluator_sha256", message)
 
 
 class PinnedSetTest(unittest.TestCase):

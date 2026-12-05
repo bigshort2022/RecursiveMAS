@@ -75,9 +75,18 @@ def main(argv=None):
                       '--duration-s', duration, '--trial-limit', args.trial_limit)
     evaluation = run('qualify', '--protocol', args.protocol, '--reports', trials, '--gold', args.gold,
                      '--output', destination / 'evaluation.json', *scoring)
-    print(json.dumps({'evaluation': evaluation, 'soak': reliability,
-                      'qualification': 'synthetic_only' if args.fixture else 'requires_independent_gates'}))
-    return int(not args.fixture and reliability['status'] != 'completed_duration')
+    report = json.loads((destination / 'evaluation.json').read_text())
+    parity = not report['parity_failures'] and not report.get('observations', {}).get('cold_parity_failures')
+    gates = {'quality': report['quality']['status'], 'timing': report['timing']['status'],
+             'parity': 'pass' if parity else 'fail',
+             'soak': 'pass' if reliability['status'] == 'completed_duration' else reliability['status']}
+    required = all(status == 'pass' for status in gates.values())
+    if args.fixture:
+        verdict = 'synthetic_only'
+    else:
+        verdict = 'requires_independent_gates' if required else 'required_gates_not_passed'
+    print(json.dumps({'evaluation': evaluation, 'soak': reliability, 'gates': gates, 'qualification': verdict}))
+    return int(not args.fixture and not required)
 
 
 if __name__ == '__main__':

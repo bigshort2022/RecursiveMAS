@@ -243,12 +243,17 @@ def measure(request, budget, emit):
             else:
                 from .reference import load_reference
 
-                resident[key] = load_reference(root, data, budget, device=arm.backend.removeprefix("torch-"))
+                resident[key] = load_reference(root, data, budget, device=arm.backend.removeprefix("torch-"),
+                                               memory_budget_bytes=request.memory_budget_bytes)
         if protocol.schema == 2:
             mx.synchronize()
         loaded = time.monotonic()
         runtime_hash = identity(identity_row["runtime"])
         observations = []
+        torch_mps = None
+        mps_sampled = 0
+        if any(protocol.arms[name].backend == "torch-mps" for name in names):
+            import torch as torch_mps
         for trial in schedule:
             begin = time.monotonic()
             budget.check()
@@ -286,7 +291,10 @@ def measure(request, budget, emit):
                         stage.pop(key, None)
             end_compute = time.monotonic()
             budget.check()
-            if mx.get_peak_memory() > request.memory_budget_bytes:
+            if torch_mps is not None:
+                torch_mps.mps.synchronize()
+                mps_sampled = max(mps_sampled, torch_mps.mps.driver_allocated_memory())
+            if mx.get_peak_memory() + mps_sampled > request.memory_budget_bytes:
                 raise MemoryError("benchmark peak exceeds the declared budget")
             receipts.put(trial.id, {**result, "generation_run_id": generation_id})
             durable = time.monotonic()
@@ -310,6 +318,11 @@ def measure(request, budget, emit):
         }
         if protocol.schema == 2:
             report.update(comparison=comparison, residency=residency)
+            if torch_mps is not None:
+                report["torch_mps_memory"] = {
+                    "allocator_limit_bytes": request.memory_budget_bytes,
+                    "driver_bytes_sampled_max": mps_sampled, "scope": "sampled_after_each_trial_not_peak",
+                }
             report["process_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
                 1 if platform.system() == "Darwin" else 1024
             )

@@ -95,3 +95,80 @@ class GemmaReferenceScalingTests(unittest.TestCase):
         native.prefill_embeddings(embeds[:, :5], cache=cache, chunk_size=2, budget=budget)
         last = native.append_embeddings(embeds[:, 5:], cache=cache, expected_offset=5, budget=budget)
         np.testing.assert_allclose(np.array(last), expected[:, -1:], rtol=1e-4, atol=1e-4)
+
+
+class GemmaRopeLayoutTests(unittest.TestCase):
+    """Oracle: the per-layer Gemma3 RoPE layout written by the pinned Transformers 5.16.1."""
+
+    def test_per_layer_gemma_rope_maps_to_the_fields_mlx_lm_reads(self):
+        from recursive_mlx.backend import legacy_rope
+
+        pinned = {"sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+                  "full_attention": {"rope_type": "linear", "factor": 8.0, "rope_theta": 1000000.0},
+                  "rope_type": "default", "rope_theta": None}
+        expected = {"rope_theta": 1000000.0, "rope_scaling": {"rope_type": "linear", "factor": 8.0},
+                    "rope_local_base_freq": 10000.0}
+        for family in ("gemma3", "gemma3_text"):
+            with self.subTest(family=family):
+                self.assertEqual(legacy_rope(pinned, family), expected)
+                self.assertEqual(legacy_rope({k: pinned[k] for k in ("sliding_attention", "full_attention")}, family),
+                                 expected)
+        self.assertEqual(legacy_rope({"rope_type": "default", "rope_theta": 5e5}, "qwen3"),
+                         {"rope_theta": 5e5, "rope_scaling": None})
+        for broken in ({**pinned, "sliding_attention": {"rope_type": "linear", "factor": 2.0, "rope_theta": 1e4}},
+                       {**pinned, "rope_theta": 5.0}, {**pinned, "partial_rotary_factor": 0.5},
+                       {"rope_type": "default", "rope_theta": None}, ["rope"]):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                legacy_rope(broken, "gemma3")
+        with self.assertRaises(ValueError):
+            legacy_rope(pinned, "qwen3")
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("transformers"),
+                     "same-weight Gemma oracle requires the pinned Torch reference environment")
+class GemmaScaledRopeTests(unittest.TestCase):
+    def test_scaled_rope_from_text_and_wrapper_configs_matches_same_weight_transformers(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+        import torch
+        from safetensors.torch import save_file
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from tokenizers.pre_tokenizers import Whitespace
+        from transformers import Gemma3ForCausalLM, Gemma3TextConfig, PreTrainedTokenizerFast
+
+        from recursive_mlx.backend import load_backend
+
+        torch.manual_seed(3)
+        config = Gemma3TextConfig(
+            vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2, num_attention_heads=2,
+            num_key_value_heads=1, head_dim=8, rms_norm_eps=1e-6, sliding_window=8, query_pre_attn_scalar=8,
+            layer_types=["sliding_attention", "full_attention"], max_position_embeddings=128,
+            rope_parameters={"sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+                             "full_attention": {"rope_type": "linear", "factor": 8.0, "rope_theta": 1000000.0}},
+            tie_word_embeddings=True, attn_implementation="eager",
+        )
+        reference = Gemma3ForCausalLM(config).eval()
+        tokens = list(range(1, 13))
+        with torch.no_grad():
+            expected = reference.model(input_ids=torch.tensor([tokens])).last_hidden_state.numpy()
+        weights = {k: v.contiguous() for k, v in reference.state_dict().items() if not k.startswith("lm_head")}
+        text = {**config.to_dict(), "model_type": "gemma3_text", "sliding_window_pattern": 2}
+        layouts = {"gemma3_text": (text, weights),
+                   "gemma3": ({"model_type": "gemma3", "text_config": text, "vocab_size": 32},
+                              {f"language_model.{k}": v for k, v in weights.items()})}
+        for layout, (saved, tensors) in layouts.items():
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "config.json").write_text(json.dumps(saved))
+                save_file(tensors, str(root / "model.safetensors"))
+                raw = Tokenizer(WordLevel({f"t{i}": i for i in range(32)}, unk_token="t0"))
+                raw.pre_tokenizer = Whitespace()
+                PreTrainedTokenizerFast(tokenizer_object=raw, unk_token="t0", eos_token="t1").save_pretrained(root)
+                backend = load_backend(root)
+                with mx.stream(mx.cpu):
+                    hidden = backend.hidden(backend.embed(tokens))
+                np.testing.assert_allclose(np.array(hidden), expected, rtol=1e-4, atol=1e-4)

@@ -115,6 +115,8 @@ def _read_arm(root, protocol, phase, *, samples, bundles, comparison, plan_id):
             "peak_mlx_bytes", "active_mlx_bytes", "allocator_cache_bytes", "filesystem_cache_state", "energy",
         )}
         summary.update(operation=operation, runtime=runtime, host=host)
+        if "torch_mps_memory" in data:
+            summary["torch_mps_memory"] = data["torch_mps_memory"]
     return observed, summary
 
 

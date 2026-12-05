@@ -250,8 +250,10 @@ def _verify_trained_links(root, data, effective):
         record = loaded[name]
         if not isinstance(record, dict) or record.get("schema_version") != 1:
             raise ValueError("invalid trained link marker schema")
-        endpoints = record.get("links", {}).get(key, {})
-        inputs = record.get("inputs", {})
+        links, inputs = record.get("links", {}), record.get("inputs", {})
+        if not isinstance(links, dict) or not isinstance(inputs, dict) or not isinstance(links.get(key, {}), dict):
+            raise ValueError("invalid trained link marker schema")
+        endpoints = links.get(key, {})
         if inputs.get("effective_models") != effective or any(
             endpoints.get(field) != value for field, value in lineage[key].items()
         ):

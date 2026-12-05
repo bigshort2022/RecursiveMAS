@@ -208,6 +208,30 @@ class ScopedMathTests(unittest.TestCase):
                 self.assertFalse(score.correct)
                 self.assertNotEqual(score.prediction_status, 'ok')
 
+    def test_exponents_function_arguments_and_divisors_follow_one_token_ownership(self):
+        # TeX takes one token for an unbraced superscript; cot(2)^2 means (cot 2)^2, never cot 4.
+        self.assertScores([
+            ('2^{10}', '1024', True), ('2^(10)', '1024', True), ('x^{23}', 'x^{23}', True), ('x^2', 'x^{2}', True),
+            ('3^-2', '1/9', True), (r'\cot(x^2)', r'\cot{x^2}', True), (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True),
+            (r'1/(2\frac{1}{2})', '2/5', True), (r'1/2 \cdot \frac{1}{2}', '1/4', True),
+            ('2^{10}', '1000', False), (r'\cot(x^2)', r'\cot x', False),
+        ])
+        for answer, gold in ((r'\cot(2)^2', r'\cot 4'), (r'\cot(x)^2', r'\cot(x^2)'), (r'\cot x^2', r'\cot(x^2)'),
+                             ('x^23', 'x^{23}'), ('2^10', '1024'), ('x^23', '3x^2'),
+                             (r'1/2\frac{1}{2}', '2/5'), (r'1/2\frac{1}{2}', '1/4')):
+            with self.subTest(answer=answer, gold=gold):
+                score = score_math_v2(answer, gold)
+                self.assertEqual(score.gold_status, 'ok')
+                self.assertFalse(score.correct)
+                self.assertNotEqual(score.prediction_status, 'ok')
+
+    def test_declared_solution_sets_split_commas_before_any_thousands_reading(self):
+        self.assertScores([
+            ('100, -2', '-2,100', True), ('2, -100', '-2,100', False), ('-2100', '-2,100', False),
+            (r'1,\!000', '1000', True),
+        ], kind=SOLUTION_SET)
+        self.assertScores([('-2100', '-2,100', True), (r'1,\!000', '1000', True)])
+
     def test_v1_remains_scalar_only(self):
         verdict = metrics.score_math(r'\frac34', '3/4')
         self.assertEqual((verdict.correct, verdict.prediction_status), (False, 'unsupported'))

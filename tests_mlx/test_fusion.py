@@ -131,6 +131,32 @@ class FusionTests(unittest.TestCase):
                                              mx.quantize(effective, group_size=64, bits=bits)):
                             self.assertTrue(mx.array_equal(got, want).item())
 
+    def test_requantization_keeps_the_base_declared_float_embedding_and_tied_logits(self):
+        from recursive_mlx.backend import load_backend
+        from recursive_mlx.quantization import convert_base
+
+        with tempfile.TemporaryDirectory() as d, admitted_cpu():
+            root = Path(d)
+            float_base, base, adapter = (root / name for name in ("source", "packed", "adapter"))
+            make_base(float_base, tied=True)
+            convert_base(float_base, base, bits=4, budget=Budget(Limits()), emit=lambda event: None,
+                         keep_float=["model.embed_tokens"])
+            declared = load_backend(base).model.model.embed_tokens
+            self.assertIs(type(declared), nn.Embedding)
+            make_adapter(base, adapter)
+            for bits in (None, 4):
+                with self.subTest(bits=bits):
+                    output = root / f"merged-{bits}"
+                    report = fuse(base, adapter, output, bits=bits)
+                    self.assertEqual(report["float_exceptions"], ["model.embed_tokens"])
+                    embedding = load_backend(output).model.model.embed_tokens
+                    self.assertIs(type(embedding), nn.Embedding)
+                    self.assertTrue(mx.array_equal(embedding.weight, declared.weight).item())
+                    if bits is not None:
+                        self.assertEqual(report["modules"]["model.embed_tokens"]["exclusion"], "requested_float")
+                        self.assertIs(type(dict(load_backend(output).model.named_modules())[TARGET]),
+                                      nn.QuantizedLinear)
+
     def test_rejects_overlap_unverified_adapter_remote_inputs_and_small_budget(self):
         with tempfile.TemporaryDirectory() as d, admitted_cpu():
             root = Path(d)

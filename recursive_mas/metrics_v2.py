@@ -64,7 +64,7 @@ def _parts(text, separator, *, grouping=True):
 
 def _format(text):
     text = re.sub(r'\\(?:left|right)(?=\s*[()\[\]])\s*', '', text)
-    text = re.sub(r'(?<=,)[ \t]*\\![ \t]*(?=\d{3}(?:\D|$))', '', text)
+    text = re.sub(r'(?<=\d),[ \t]*\\![ \t]*(?=\d{3}(?:\D|$))', '', text)
     return text.replace('π', r'\pi ').replace('±', r'\pm').replace('°', r'^\circ')
 
 def _scalar(text):
@@ -225,11 +225,12 @@ def _answer(raw, kind=None):
             raise _ParseFailure('ambiguous')
         return _equation(*items)
     # Parse valid grouped numerals as scalar before considering a loose comma-separated list.
-    if ',' in text and not re.fullmatch(r'[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?', text):
-        items = _parts(text, ',')
+    enumeration = kind == SOLUTION_SET
+    if ',' in text and (enumeration or not re.fullmatch(r'[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?', text)):
+        items = _parts(text, ',', grouping=not enumeration)
         if len(items) > 1:
             values = tuple(map(_scalar, items))
-            if kind == SOLUTION_SET and len(set(values)) == len(values):
+            if enumeration and len(set(values)) == len(values):
                 return 'set', frozenset(values)
             return 'list', values
     return _scalar(text)
@@ -261,7 +262,3 @@ def score_math(prediction, gold, *, answer_kind=None):
             answer_kind = SOLUTION_SET
     return _score(prediction, gold, lambda text: _answer(text, answer_kind), gsm_gold=True)
 
-
-def classify_gold(gold):
-    """Coverage without inspecting or scoring any prediction."""
-    return score_math(None, gold).gold_status

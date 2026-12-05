@@ -61,6 +61,27 @@ class ArtifactPolicyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("built-in", json.loads(result.stdout)["error"]["message"])
 
+    def test_malformed_trained_link_markers_fail_with_the_marker_validation_error(self):
+        from recursive_mlx.bundle import _verify_trained_links
+
+        lineage = {"inner_planner": {"sha256": "a" * 64, "source": "m", "target": "m"}}
+        data = {"link_lineage": lineage, "training_provenance": {"inner_planner": "marker.json"},
+                "files": {"marker.json": "b" * 64}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for marker in ({"schema_version": 1, "links": [], "inputs": {}},
+                           {"schema_version": 1, "links": {"inner_planner": "oops"}, "inputs": {}},
+                           {"schema_version": 1, "links": {}, "inputs": []}, ["not", "an", "object"],
+                           {"schema_version": 2, "links": {}, "inputs": {}}):
+                with self.subTest(marker=marker):
+                    (root / "marker.json").write_text(json.dumps(marker))
+                    with self.assertRaisesRegex(ValueError, "invalid trained link marker schema"):
+                        _verify_trained_links(root, data, {"planner": "m"})
+            (root / "marker.json").write_text(json.dumps(
+                {"schema_version": 1, "links": {"inner_planner": {"sha256": "c" * 64}}, "inputs": {}}))
+            with self.assertRaisesRegex(ValueError, "trained link lineage does not match"):
+                _verify_trained_links(root, data, {"planner": "m"})
+
     def test_inspect_still_accepts_builtin_preview_metadata(self):
         with tempfile.TemporaryDirectory() as d:
             manifest = manifest_with_config(Path(d))

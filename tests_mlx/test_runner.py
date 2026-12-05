@@ -262,7 +262,7 @@ class RunnerTests(unittest.TestCase):
             )
             self.assertEqual(report["resumed"], 1)
             self.assertEqual(report["model_quality"], "unqualified")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "resume identity mismatch"):
                 run(args, Limits(max_tokens=3, max_context=256, latent_steps=1))
 
     def test_preflight_rejects_budget_and_duplicate_ids(self):

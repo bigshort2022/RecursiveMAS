@@ -190,10 +190,39 @@ class ReferenceArmTests(unittest.TestCase):
             data, root, _ = validate_bundle(make_reference_bundle(Path(tmp), stop_early=True), schema=2)
             limits = Limits(rounds=2, latent_steps=2, max_tokens=3, max_context=1024)
             cpu = load_reference(root, data, Budget(limits))(_QUESTION, Budget(limits), chat_date=_DATE, task="math")
-            mps = load_reference(root, data, Budget(limits), device="mps")(_QUESTION, Budget(limits), chat_date=_DATE, task="math")
+            mps = load_reference(root, data, Budget(limits), device="mps", memory_budget_bytes=256 * 1024**2)(
+                _QUESTION, Budget(limits), chat_date=_DATE, task="math")
         self.assertEqual(mps["device"], "mps")
         self.assertEqual([cpu["token_ids"], cpu["retry_token_ids"]],
                          [mps["token_ids"], mps["retry_token_ids"]])
+
+    def test_mps_allocator_refuses_allocations_beyond_the_declared_budget(self):
+        import subprocess
+        import sys
+
+        import torch
+        from recursive_mlx.benchmark.reference import cap_mps_allocations
+
+        if not torch.backends.mps.is_available():
+            self.skipTest("MPS is unavailable on this host")
+        for budget in (0, 3 * torch.mps.recommended_max_memory()):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                cap_mps_allocations(torch, budget)
+        # The cap is process-wide, so probe it in an owned child with small bounded allocations.
+        probe = (
+            "import torch\n"
+            "from recursive_mlx.benchmark.reference import cap_mps_allocations\n"
+            "cap_mps_allocations(torch, 64 * 1024**2)\n"
+            "small = torch.ones(4 * 1024**2, dtype=torch.uint8, device='mps'); torch.mps.synchronize()\n"
+            "try:\n"
+            "    big = torch.ones(256 * 1024**2, dtype=torch.uint8, device='mps'); torch.mps.synchronize()\n"
+            "except RuntimeError as exc:\n"
+            "    print('refused', 'out of memory' in str(exc).lower())\n"
+            "else:\n"
+            "    print('allowed')\n"
+        )
+        child = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
+        self.assertEqual(child.stdout.strip(), "refused True", child.stderr[-2000:])
 
     def test_boxed_output_skips_retry_and_context_is_not_truncated(self):
         from recursive_mlx.benchmark.reference import load_reference

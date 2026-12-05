@@ -488,14 +488,26 @@ def _run(torch, roles, inner, outer, question, budget, *, chat_date, task, choic
             "elapsed_s": time.monotonic() - started}
 
 
-def load_reference(root, data, budget, *, device="cpu"):
+def cap_mps_allocations(torch, memory_budget_bytes):
+    """Make the MPS allocator itself refuse allocations beyond the declared budget."""
+    if type(memory_budget_bytes) is not int or memory_budget_bytes <= 0:
+        raise ValueError("reference MPS requires a positive memory budget")
+    fraction = memory_budget_bytes / torch.mps.recommended_max_memory()
+    if not 0 < fraction <= 2:
+        raise ValueError("reference MPS budget cannot be expressed as an allocator limit")
+    torch.mps.set_per_process_memory_fraction(fraction)
+
+
+def load_reference(root, data, budget, *, device="cpu", memory_budget_bytes=None):
     """Load one verified bundle into the benchmark worker; return a batch-one callable."""
     budget.check()
     runtime = reference_runtime(device)
     import torch
 
-    if device == "mps" and not torch.backends.mps.is_available():
-        raise ValueError("reference MPS was requested but is not available")
+    if device == "mps":
+        if not torch.backends.mps.is_available():
+            raise ValueError("reference MPS was requested but is not available")
+        cap_mps_allocations(torch, memory_budget_bytes)
     if torch.get_num_threads() != runtime["num_threads"]:
         torch.set_num_threads(runtime["num_threads"])
     if torch.get_num_interop_threads() != runtime["num_interop_threads"]:

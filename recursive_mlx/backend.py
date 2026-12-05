@@ -213,6 +213,31 @@ def tiny_backend(family="qwen3", hidden_size=8):
     return Backend(model)
 
 
+_LAYER_ROPE = {"full_attention", "sliding_attention"}
+
+
+def legacy_rope(rope, family):
+    """Translate Transformers 5 ``rope_parameters`` into the legacy fields MLX-LM 0.31.3 reads.
+
+    Gemma3 nests one block per layer type: full attention gives ``rope_theta``/``rope_scaling``
+    and the default-only sliding block gives ``rope_local_base_freq``. Other layouts fail closed.
+    """
+    if not isinstance(rope, dict):
+        raise ValueError("rope_parameters must be an object")
+    if family in _GEMMA and _LAYER_ROPE <= rope.keys():
+        extra = {key: value for key, value in rope.items() if key not in _LAYER_ROPE}
+        local = rope["sliding_attention"]
+        if (extra not in ({}, {"rope_type": "default", "rope_theta": None}) or not isinstance(local, dict)
+                or set(local) != {"rope_type", "rope_theta"} or local["rope_type"] != "default"):
+            raise ValueError("unsupported Gemma3 per-layer RoPE layout")
+        return {**legacy_rope(rope["full_attention"], None), "rope_local_base_freq": local["rope_theta"]}
+    theta = rope.get("rope_theta")
+    if type(theta) not in (int, float) or not theta > 0:
+        raise ValueError("rope_parameters requires a flat object with a positive rope_theta")
+    scaling = {key: value for key, value in rope.items() if key != "rope_theta"}
+    return {"rope_theta": theta, "rope_scaling": None if scaling.get("rope_type") == "default" else scaling}
+
+
 def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role=None, budget=None):
     from pathlib import Path
 
@@ -226,17 +251,13 @@ def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role
         adapter = verify_adapter(adapter_path, base_sha256=adapter_base_sha256,
                                  role=role, budget=budget)
     from mlx_lm import load
-    rope = config.get("rope_parameters")
+    family = config["model_type"]
+    text = config.get("text_config")
     overrides = None
-    if rope is not None and config["model_type"] != "qwen3_5":
-        # Transformers 5 nests these fields; MLX-LM 0.31.3 reads the legacy names.
-        if not isinstance(rope, dict) or "rope_theta" not in rope:
-            raise ValueError("rope_parameters requires a flat object with rope_theta")
-        scaling = {key: value for key, value in rope.items() if key != "rope_theta"}
-        overrides = {
-            "rope_theta": rope["rope_theta"],
-            "rope_scaling": None if scaling.get("rope_type") == "default" else scaling,
-        }
+    if family != "qwen3_5" and config.get("rope_parameters") is not None:
+        overrides = legacy_rope(config["rope_parameters"], family)
+    elif family == "gemma3" and isinstance(text, dict) and text.get("rope_parameters") is not None:
+        overrides = {"text_config": {**text, **legacy_rope(text["rope_parameters"], family)}}
     tokenizer_config = {"trust_remote_code": False, "local_files_only": True,
                         "chat_template_type": False, "tool_parser_type": None}
     if config["model_type"] == "mistral":

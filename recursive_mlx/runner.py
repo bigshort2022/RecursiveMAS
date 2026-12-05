@@ -311,7 +311,6 @@ def run(args, limits, *, budget=None, on_event=None):
                         prefix_pool=pool, model_ids=model_ids, frozen_results=row.get("frozen_tools"),
                     )
                     commit_sample(row, result)
-            budget.check()
             report = {
                 "status": "completed",
                 "completed": len(samples),

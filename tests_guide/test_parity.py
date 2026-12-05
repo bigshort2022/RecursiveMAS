@@ -517,6 +517,34 @@ class ReferenceRunTest(unittest.TestCase):
         self.assertIn("library banner on stdout", stderr.getvalue())
         self.assertEqual(summary["n"], N)
 
+    def test_alternate_root_with_shared_contracts_runs_its_own_reference_runner(self):
+        import shutil
+
+        other = self.root / "checkout"
+        ignore = shutil.ignore_patterns("__pycache__")
+        for package in ("inference", "recursive_mas"):
+            shutil.copytree(ROOT / package, other / package, ignore=ignore)
+        (other / "inference" / "inference_utils" / "inference_mas.py").write_text(
+            "import argparse\n"
+            "from tests_guide.test_parity import tiny_reference\n\n\n"
+            "def build_parser(**_):\n"
+            "    return argparse.ArgumentParser()\n\n\n"
+            "def execute(config, paths, *, dataset_loader, report):\n"
+            "    report('alternate checkout runner')\n"
+            "    return tiny_reference(config, paths, dataset_loader=dataset_loader, report=report)\n"
+        )
+        argv, path = list(sys.argv), list(sys.path)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            summary = parity.reference(self.out, other, sources=self.sources, math500=self.math500)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual((summary["n"], summary["reference_accuracy"]), (N, 0.95))
+        self.assertIn("alternate checkout runner", self.out.with_suffix(".log").read_text())
+        self.boundary.assert_not_called()
+        self.assertEqual((sys.argv, sys.path), (argv, path))
+        self.assertEqual([name for name in sys.modules if name.startswith("_parity_reference_")], [])
+        self.assertEqual(json.loads(self.out.read_text())["samples"][3]["raw_output"], "work \\boxed{99}")
+
     def test_other_root_must_share_the_imported_recursive_mas_contracts(self):
         import shutil
 

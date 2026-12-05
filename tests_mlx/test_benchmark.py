@@ -242,6 +242,72 @@ class FrozenProtocolTests(unittest.TestCase):
             self.assertIn("operation timeout longer than the soak", child.stderr)
             self.assertFalse(output.exists())
 
+    def test_real_campaign_exit_requires_every_mandatory_gate_and_keeps_the_evidence(self):
+        import io
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from recursive_mlx.benchmark import campaign
+        from recursive_mlx.benchmark.evaluate import freeze_evaluation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frozen = root / "frozen"
+            frozen.mkdir()
+            warm = [[f"p{b}-{i}" for i in range(20)] for b in range(5)]
+            ids = ["w0", "w1", *(x for block in warm for x in block), *(f"c{i}" for i in range(10))]
+            source = frozen / "input.json"
+            source.write_text(json.dumps([{"id": x, "question": "2+2?"} for x in ids]))
+            gold = frozen / "gold.json"
+            gold.write_text(json.dumps({x: "4" for block in warm for x in block}))
+            arm = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
+                   "compile_selection": False, "chunk_size": None, "solver_only": False}
+            protocol = frozen / "protocol.json"
+            _protocol(source, protocol, comparison="affine", synthetic=False, warmups=["w0", "w1"],
+                      warm_blocks=warm, cold_prompts=[f"c{i}" for i in range(10)],
+                      limits={"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
+                              "max_samples": 1000, "timeout_s": 4000},
+                      arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}})
+            plan = root / "plan.json"
+            freeze_evaluation(protocol, gold, plan, policy="strict-exact-v1")
+            cases = (
+                ({"quality": "pass", "timing": "pass", "parity": [], "soak": "completed_duration"}, 0),
+                ({"quality": "inconclusive", "timing": "inconclusive", "parity": [], "soak": "completed_duration"}, 1),
+                ({"quality": "pass", "timing": "fail", "parity": [], "soak": "completed_duration"}, 1),
+                ({"quality": "pass", "timing": "pass", "parity": ["p0-0"], "soak": "completed_duration"}, 1),
+                ({"quality": "pass", "timing": "pass", "parity": [], "soak": "trial_cap_inconclusive"}, 1),
+            )
+            for index, (outcome, code) in enumerate(cases):
+                with self.subTest(outcome=outcome):
+                    output = root / f"campaign-{index}"
+
+                    def child(argv, **_):
+                        step = argv[argv.index("recursive_mlx") + 1]
+                        if step == "soak":
+                            return SimpleNamespace(returncode=0, stdout=json.dumps({"status": outcome["soak"]}))
+                        if step == "qualify":
+                            score = Path(argv[argv.index("--output") + 1])
+                            score.write_text(json.dumps({
+                                "quality": {"status": outcome["quality"]}, "timing": {"status": outcome["timing"]},
+                                "parity_failures": outcome["parity"], "observations": {"cold_parity_failures": []}}))
+                            return SimpleNamespace(returncode=0, stdout=json.dumps({"output": str(score)}))
+                        return SimpleNamespace(returncode=0, stdout="{}")
+
+                    stdout = io.StringIO()
+                    with mock.patch.object(campaign.subprocess, "run", side_effect=child), redirect_stdout(stdout):
+                        result = campaign.main(["--protocol", str(protocol), "--gold", str(gold),
+                                                "--evaluation-plan", str(plan), "--output", str(output),
+                                                "--trial-limit", "10"])
+                    summary = json.loads(stdout.getvalue())
+                    self.assertEqual(result, code)
+                    self.assertEqual(summary["qualification"],
+                                     "requires_independent_gates" if code == 0 else "required_gates_not_passed")
+                    self.assertEqual(summary["gates"]["quality"], outcome["quality"])
+                    self.assertEqual(summary["gates"]["timing"], outcome["timing"])
+                    self.assertEqual(summary["gates"]["parity"], "fail" if outcome["parity"] else "pass")
+                    self.assertTrue((output / "evaluation.json").is_file())
+
     def test_published_schema_bounds_match_the_loader(self):
         schema = json.loads((Path(__file__).parents[1] / "qualification" / "protocol-v2.schema.json").read_text())
         limits = schema["properties"]["limits"]["properties"]
