@@ -102,7 +102,8 @@ def _read_arm(root, protocol, phase, *, samples, bundles, comparison, plan_id):
                     or any(not isinstance(s, dict) or type(s.get("decoder_positions")) is not int
                            or type(s.get("cache_bytes")) is not int for s in stages)
                     or any(type(result.get(k)) is not list for k in ("token_ids", "retry_token_ids"))
-                    or type(result.get("answer_retry")) is not bool):
+                    or type(result.get("answer_retry")) is not bool
+                    or not isinstance(result.get("text"), (str, type(None)))):
                 raise ValueError("invalid benchmark trial receipts")
         resident, compute, commit = (row.get(k) for k in ("resident_seconds", "compute_seconds", "commit_seconds"))
         if (not all(_duration(x) for x in (resident, compute, commit)) or resident <= 0

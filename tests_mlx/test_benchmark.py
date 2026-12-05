@@ -426,12 +426,22 @@ class BenchmarkIntegrationTests(unittest.TestCase):
             # A correctly hashed schema-1 receipt without stage records is invalid input, not a crash.
             sample = results / "warm" / f"sample-{identity(matched['baseline']['id'])}.json"
             record = json.loads(sample.read_text())
-            stripped = {k: v for k, v in record["result"].items() if k != "stages"}
-            sample.write_text(json.dumps({**record, "result": stripped, "result_hash": identity(stripped)}))
-            result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
-                         "--output", root / "stageless-score.json", code=1)
-            self.assertEqual(result["error"], {"code": "ValueError", "message": "invalid benchmark trial receipts"})
-            self.assertFalse((root / "stageless-score.json").exists())
+            original = record["result"]
+            stageless = {k: v for k, v in original.items() if k != "stages"}
+            for name, malformed in (("stageless", stageless), ("numeric-text", {**original, "text": 5}),
+                                    ("list-text", {**original, "text": ["x"]})):
+                with self.subTest(receipt=name):
+                    sample.write_text(json.dumps({**record, "result": malformed, "result_hash": identity(malformed)}))
+                    result = cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
+                                 "--output", root / f"{name}-score.json", code=1)
+                    self.assertEqual(result["error"],
+                                     {"code": "ValueError", "message": "invalid benchmark trial receipts"})
+                    self.assertFalse((root / f"{name}-score.json").exists())
+            # A legacy receipt without decoded text (no tokenizer) stays valid and scores as empty text.
+            textless = {**original, "text": None}
+            sample.write_text(json.dumps({**record, "result": textless, "result_hash": identity(textless)}))
+            self.assertEqual(cli("qualify", "--protocol", protocol, "--reports", results, "--gold", gold,
+                                 "--output", root / "textless-score.json")["qualification"], "synthetic_only")
 
     def _joint_gate_downgrades_passing_timing(self, protocol, reports, gold, root):
         from unittest import mock

@@ -395,7 +395,7 @@ class _UncachedStage:
     def __init__(self, role, prompt, max_steps, budget):
         if prompt.shape[1] == 0:
             raise ValueError("empty reference decoder prompt")
-        role.context_check(prompt.shape[1] + max_steps, budget)
+        role.context_check(prompt.shape[1] + max_steps - 1, budget)
         self.role, self.budget = role, budget
         self.prefix = prompt
         self.consumed = self.positions = 0

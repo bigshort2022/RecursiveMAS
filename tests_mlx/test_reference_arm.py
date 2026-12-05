@@ -273,6 +273,37 @@ class ReferenceArmTests(unittest.TestCase):
         self.assertEqual(with_mlx[0], with_torch[0])
         self.assertLess(abs(with_mlx[1] - with_torch[1]), mib)
 
+    def test_reference_and_mlx_admit_the_same_exact_context_fit(self):
+        import torch
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        from recursive_mlx.backend import tiny_backend
+        from recursive_mlx.batching import greedy_batch
+        from recursive_mlx.benchmark.reference import _greedy, _Role, _UncachedStage
+
+        torch.manual_seed(5)
+        model = LlamaForCausalLM(LlamaConfig(vocab_size=32, hidden_size=8, intermediate_size=16,
+                                             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1,
+                                             max_position_embeddings=64)).eval()
+        role = _Role(torch, model, None)
+        prompt = role.embed([1, 2, 3])
+        # A decode of N tokens consumes P + N - 1 positions and a latent stage of L steps P + L - 1.
+        for count in (1, 4):
+            exact = Budget(Limits(max_tokens=4, max_context=3 + count - 1))
+            over = Budget(Limits(max_tokens=4, max_context=3 + count - 2))
+            with self.subTest(count=count):
+                with torch.no_grad():
+                    stage, tokens = _greedy(role, prompt, count, None, exact)
+                self.assertEqual((len(tokens), stage.consumed), (count, 3 + count - 1))
+                _UncachedStage(role, prompt, count, exact)
+                for build in (lambda: _greedy(role, prompt, count, None, over),
+                              lambda: _UncachedStage(role, prompt, count, over)):
+                    with self.assertRaisesRegex(ValueError, "context budget exceeded"):
+                        build()
+                greedy_batch(tiny_backend(), [[1, 2, 3]], count, None, exact)
+                with self.assertRaisesRegex(ValueError, "context budget exceeded"):
+                    greedy_batch(tiny_backend(), [[1, 2, 3]], count, None, over)
+
     def test_boxed_output_skips_retry_and_context_is_not_truncated(self):
         from recursive_mlx.benchmark.reference import load_reference
 
