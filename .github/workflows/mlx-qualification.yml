@@ -49,6 +49,7 @@ jobs:
       MLX_PYTHON: ${{ vars.MLX_CAMPAIGN_PYTHON }}
       MLX_PROTOCOL: ${{ vars.MLX_APPROVED_PROTOCOL }}
       MLX_GOLD: ${{ vars.MLX_APPROVED_GOLD }}
+      MLX_PLAN: ${{ vars.MLX_APPROVED_EVALUATION_PLAN }}
       MLX_RESULT_ROOT: ${{ vars.MLX_PRIVATE_RESULT_ROOT }}
       MLX_TRIAL_CAP: ${{ vars.MLX_SOAK_TRIAL_CAP }}
     steps:
@@ -59,7 +60,9 @@ jobs:
           test -x "$MLX_PYTHON"
           test -f "$MLX_PROTOCOL"
           test -f "$MLX_GOLD"
+          test -f "$MLX_PLAN"
           test -d "$MLX_RESULT_ROOT"
           "$MLX_PYTHON" -m recursive_mlx.benchmark.campaign --protocol "$MLX_PROTOCOL" \
-            --gold "$MLX_GOLD" --output "$MLX_RESULT_ROOT/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --gold "$MLX_GOLD" --evaluation-plan "$MLX_PLAN" \
+            --output "$MLX_RESULT_ROOT/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --trial-limit "$MLX_TRIAL_CAP"

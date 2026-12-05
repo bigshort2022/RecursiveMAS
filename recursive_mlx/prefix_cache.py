@@ -15,14 +15,13 @@ from .backend import Backend, StageCache
 class TextPrefixKey:
     """Exact rendered token prefix and the identities under which it is causal.
 
-    The caller supplies immutable artifact identities (``None`` means no active
-    adapter), prompt/tokenizer policy identity, and execution layout identity
+    The caller supplies the immutable adapter-inclusive effective model identity,
+    prompt/tokenizer policy identity, and execution layout identity
     including the runtime and mask policy. Only zero-based ordinary causal
     positions are supported by the stage adapter.
     """
 
     model: str
-    effective_adapter: str | None
     role: str
     prompt: str
     positions: range
@@ -32,10 +31,7 @@ class TextPrefixKey:
 
     def __post_init__(self):
         names = (self.model, self.role, self.prompt, self.layout)
-        if any(type(value) is not str or not value for value in names) or (
-            self.effective_adapter is not None
-            and (type(self.effective_adapter) is not str or not self.effective_adapter)
-        ):
+        if any(type(value) is not str or not value for value in names):
             raise ValueError("prefix identities must be nonempty strings")
         if type(self.tokens) is not tuple or not self.tokens or any(
             type(token) is not int or not 0 <= token < 2**31 for token in self.tokens

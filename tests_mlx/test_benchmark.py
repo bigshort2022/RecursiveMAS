@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -224,6 +225,23 @@ class FrozenProtocolTests(unittest.TestCase):
             self.assertIn("'test': unsupported", child.stderr)
             self.assertFalse(output.exists())
 
+            # A real campaign never generates observations without a predeclared frozen evaluation plan.
+            _protocol(source, protocol, comparison="affine", synthetic=False,
+                      arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}})
+            gold.write_text(json.dumps({"test": "4"}))
+            real = [sys.executable, "-B", "-m", "recursive_mlx.benchmark.campaign", "--protocol", protocol,
+                    "--gold", gold, "--output", output, "--trial-limit", "2"]
+            child = subprocess.run(real, capture_output=True, text=True, timeout=120)
+            self.assertEqual(child.returncode, 2, child.stderr)
+            self.assertIn("require --evaluation-plan", child.stderr)
+            self.assertFalse(output.exists())
+            child = subprocess.run([*real, "--evaluation-plan", root / "plan.json"],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(child.returncode, 2, child.stderr)
+            self.assertNotIn("require --evaluation-plan", child.stderr)
+            self.assertIn("operation timeout longer than the soak", child.stderr)
+            self.assertFalse(output.exists())
+
     def test_published_schema_bounds_match_the_loader(self):
         schema = json.loads((Path(__file__).parents[1] / "qualification" / "protocol-v2.schema.json").read_text())
         limits = schema["properties"]["limits"]["properties"]
@@ -255,6 +273,18 @@ class FrozenProtocolTests(unittest.TestCase):
             _protocol(source, protocol, comparison="affine", arms=arms, seed=1.0)
             with self.assertRaisesRegex(ValueError, "integer seed"):
                 load_protocol(protocol)
+            date_pattern = re.compile(schema["properties"]["chat_date"]["pattern"])
+            # Llama-3.x date_string form "DD Mon YYYY": two-digit day and English month abbreviation.
+            for date, valid in (("26 Jul 2024", True), ("01 Jan 2025", True), ("7 Jul 2024", False),
+                                ("26 July 2024", False), ("2024-07-26", False), ("32 Jul 2024", False)):
+                with self.subTest(chat_date=date):
+                    self.assertEqual(bool(date_pattern.search(date)), valid)
+                    _protocol(source, protocol, comparison="affine", arms=arms, chat_date=date)
+                    if valid:
+                        self.assertEqual(load_protocol(protocol).date, date)
+                    else:
+                        with self.assertRaises(ValueError):
+                            load_protocol(protocol)
 
 
 class BenchmarkIntegrationTests(unittest.TestCase):

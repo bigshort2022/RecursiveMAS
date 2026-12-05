@@ -68,7 +68,7 @@ from .. import hfmeta
 from ..errors import StateError
 from ..steps import WORKSTATION_REPO, command
 from ..variants import sequential_light as sl
-from . import Parser, cli_main, read_json, refuse_existing, write_new_json
+from . import Parser, cli_main, read_json, refuse_existing, stderr_stdout, write_new_json
 
 PARITY_EVIDENCE_RELATIVE = "docs/evidence/mlx-parity-sequential-light-math500.json"
 PARITY_EVIDENCE = WORKSTATION_REPO / PARITY_EVIDENCE_RELATIVE
@@ -348,7 +348,8 @@ def reference(out, root, *, sources, math500, dry_run=False):
     fd, pending_log = tempfile.mkstemp(prefix=".pending-", suffix=".log", dir=out.parent)
     try:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream, _reference_runner(run_py) as runner:
+            with (os.fdopen(fd, "w", encoding="utf-8") as stream, stderr_stdout(),
+                  _reference_runner(run_py) as runner):
                 config = runner.parse_args(actual_argv[1:])
                 started_at = _local_now()
                 result = runner.execute(

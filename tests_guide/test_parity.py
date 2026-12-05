@@ -504,6 +504,19 @@ class ReferenceRunTest(unittest.TestCase):
             self.reference()
         self.assertEqual(ctx.exception.code, "output_exists")
 
+    def test_dependency_stdout_noise_cannot_corrupt_the_single_json_stdout(self):
+        def noisy(config, paths, **kwargs):
+            print("library banner on stdout")
+            return tiny_reference(config, paths, **kwargs)
+
+        self.boundary.side_effect = noisy
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            summary = parity.reference(self.out, ROOT, sources=self.sources, math500=self.math500)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("library banner on stdout", stderr.getvalue())
+        self.assertEqual(summary["n"], N)
+
     def test_other_root_must_share_the_imported_recursive_mas_contracts(self):
         import shutil
 

@@ -108,7 +108,7 @@ def prompt_prefill(backend, role, question, incoming, *, date, pool, model_ident
         return prompt_embeds(backend, role, question, incoming, chat_date=date, choice_prompt=choice_prompt)
     dtype = backend.embedding_dtype
     key = TextPrefixKey(
-        model_identity, None, role, prompt_identity, range(len(segments.prefix)),
+        model_identity, role, prompt_identity, range(len(segments.prefix)),
         dtype, "text-before-latent", tuple(segments.prefix),
     )
     tail = None

@@ -40,7 +40,7 @@ class PrefixSnapshotTests(unittest.TestCase):
         self.enterContext(mx.stream(mx.cpu))
         self.backend = ArrayDecoder()
         self.key = TextPrefixKey(
-            model="base-revision", effective_adapter=None, role="proposer",
+            model="base-revision", role="proposer",
             prompt="template-v1", positions=range(2), dtype=mx.float32,
             layout="ordinary-batch-one/runtime-v1", tokens=(2, 3),
         )
@@ -91,7 +91,7 @@ class PrefixSnapshotTests(unittest.TestCase):
         pool = PrefixSnapshotPool(12 * self.bytes_per_entry)
         self.prefill(pool)
         for field, value in (
-            ("model", "different-revision"), ("effective_adapter", "applied-lora-digest"),
+            ("model", "different-revision"), ("model", "base-revision-with-applied-lora-digest"),
             ("role", "solver"), ("prompt", "template-v2"), ("layout", "runtime-v2"),
             ("tokens", (2, 4)),
         ):

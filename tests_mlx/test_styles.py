@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from dataclasses import replace
 
@@ -316,7 +317,7 @@ class NativeStyleTests(unittest.TestCase):
                         self.assertEqual((last["role"], last["output_tokens"]), (retry_role, len(retried)))
                     _arm_result(frozen, SimpleNamespace(arm="candidate"), result)
 
-    def test_native_tool_tag_stops_before_append_and_reencodes_frozen_assistant_prefix(self):
+    def test_native_tool_tag_window_follows_reference_and_reencodes_frozen_assistant_prefix(self):
         import mlx.core as mx
 
         from recursive_mlx.styles import Decoded, native_numerics
@@ -371,8 +372,106 @@ class NativeStyleTests(unittest.TestCase):
                     map_latent=lambda stage, edge, own: own,
                 )
                 result = run_deliberation("Question", budget(rounds=1), numerics=numerical, frozen_results=results)
-                self.assertEqual(result, Decoded((9, 8, 0), tool_prefix + " done"))
-                self.assertEqual(consumed, [4, 7])
+                # The tag token is generated at index 0, inside the 4-position prompt window the reference's
+                # stopping criterion skips, so the first chunk runs to EOS and both tokens are charged.
+                if results:
+                    self.assertEqual(result, Decoded((9, 0, 8, 0), tool_prefix + " done"))
+                    self.assertEqual(consumed, [5, 7])
+                else:
+                    self.assertEqual(result, Decoded((9, 0), tool_prefix))
+                    self.assertEqual(consumed, [5])
+
+    # Observed with the pinned reference (requirements-mlx-parity.lock.txt: torch 2.14.0, transformers 5.16.1)
+    # by driving inference_mas_deliberation.generate_batch_from_embeds with these scripted greedy tokens:
+    # (prompt positions, scripted tokens, chunk budget, charged tokens, stopped for a tool tag).
+    _WORDS = ("[UNK]", "<eos>", "a", "b", "<search>", "</search>", "q")
+    _EARLY = ("<search>", "q", "</search>", "a", "b", "a", "b", "a", "<eos>")
+    _LATE = ("a", "a", "a", "<search>", "q", "</search>", "b", "<eos>")
+    _TAG_WINDOW = (
+        (1, _EARLY, 32, 3, True), (2, _EARLY, 32, 3, True), (3, _EARLY, 32, 9, False), (20, _EARLY, 32, 9, False),
+        (20, ("<search>", "q", "</search>") + ("a",) * 40, 7, 7, False),
+        (3, _LATE, 32, 6, True), (4, _LATE, 32, 6, True), (6, _LATE, 32, 8, False),
+    )
+
+    def _mlx_tool_chunk(self, prompt, script, budget_tokens):
+        import mlx.core as mx
+
+        from recursive_mlx.engine import _select_token
+        from recursive_mlx.styles.deliberation import _stop_at_tool_tag
+
+        words = self._WORDS
+        steps = []
+
+        class Tokenizer:
+            def decode(self, tokens, *, skip_special_tokens):
+                return " ".join(words[t] for t in tokens)
+
+        class Scripted:
+            width = 1
+            tokenizer = Tokenizer()
+
+            def embed(self, token_ids):
+                return mx.zeros((1, len(token_ids), 1))
+
+            def hidden(self, embeds):
+                return embeds
+
+            def logits(self, hidden):
+                token = words.index(script[min(len(steps), len(script) - 1)])
+                steps.append(token)
+                return mx.where(mx.arange(len(words)) == token, 1.0, 0.0)[None, None].astype(mx.float32)
+
+        with mx.stream(mx.cpu):
+            return _stop_at_tool_tag(Scripted(), mx.zeros((1, prompt, 1)), budget_tokens, words.index("<eos>"),
+                                     Budget(Limits(max_context=256)), cached=False, chunk_size=None,
+                                     observe=None, select_token=_select_token)
+
+    def test_tool_tag_window_matches_the_observed_pinned_reference(self):
+        for prompt, script, budget_tokens, charged, stopped in self._TAG_WINDOW:
+            with self.subTest(prompt=prompt, script=script, budget=budget_tokens):
+                tokens, stopped_on_tool = self._mlx_tool_chunk(prompt, script, budget_tokens)
+                self.assertEqual([self._WORDS[t] for t in tokens], list(script[:charged]))
+                self.assertEqual(stopped_on_tool, stopped)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "pinned PyTorch reference environment unavailable")
+    def test_tool_tag_window_matches_the_live_pinned_reference(self):
+        import torch
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from tokenizers.pre_tokenizers import WhitespaceSplit
+        from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+        from inference.inference_utils.inference_mas_deliberation import generate_batch_from_embeds
+
+        words = self._WORDS
+        raw = Tokenizer(WordLevel({w: i for i, w in enumerate(words)}, unk_token="[UNK]"))
+        raw.pre_tokenizer = WhitespaceSplit()
+        tokenizer = PreTrainedTokenizerFast(tokenizer_object=raw, unk_token="[UNK]", eos_token="<eos>",
+                                            pad_token="[UNK]")
+        torch.manual_seed(0)
+        model = LlamaForCausalLM(LlamaConfig(vocab_size=len(words), hidden_size=16, intermediate_size=32,
+                                             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1,
+                                             eos_token_id=1, pad_token_id=0)).eval()
+        for prompt, script, budget_tokens, _, _ in self._TAG_WINDOW:
+            with self.subTest(prompt=prompt, script=script, budget=budget_tokens):
+                step = [0]
+
+                def force(module, args, output, script=script):
+                    forced = torch.full_like(output.logits[:, -1, :], -1e9)
+                    forced[:, words.index(script[min(step[0], len(script) - 1)])] = 0
+                    output.logits[:, -1, :] = forced
+                    step[0] += 1
+                    return output
+
+                handle = model.register_forward_hook(force)
+                try:
+                    _, _, triggered, counts = generate_batch_from_embeds(
+                        tokenizer, model, torch.randn(1, prompt, 16), torch.ones(1, prompt, dtype=torch.long),
+                        budget_tokens, False, 1.0, 1.0)
+                finally:
+                    handle.remove()
+                tokens, stopped_on_tool = self._mlx_tool_chunk(prompt, script, budget_tokens)
+                self.assertEqual((len(tokens), stopped_on_tool), (counts[0], bool(triggered)))
 
 
 if __name__ == "__main__":

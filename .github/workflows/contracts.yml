@@ -6,6 +6,8 @@ on:
       - 'recursive_m*/**'
       - 'tests_mlx/**'
       - 'qualification/**'
+      - 'pyproject.toml'
+      - 'requirements*.txt'
       - '.github/workflows/contracts.yml'
   push:
     branches: ['main', 'feat/recursivemas-guided-workflow', 'fm/recursivemas-mlx-production']

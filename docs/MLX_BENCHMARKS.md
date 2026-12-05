@@ -47,7 +47,8 @@ recursive-mas-mlx qualify --protocol /approved/protocol.json --reports /private/
   --gold /approved/gold.json --evaluation-plan /private/evaluation-plan.json --output /private/score.json
 ```
 
-Pass the same `--evaluation-plan` to `python -m recursive_mlx.benchmark.campaign` when it owns the run; it binds every warm and cold benchmark phase.
+A real (non-fixture) `python -m recursive_mlx.benchmark.campaign` requires the same `--evaluation-plan` and refuses to start without it; it binds every warm and cold benchmark phase.
+The approved-campaign workflow reads it from the `MLX_APPROVED_EVALUATION_PLAN` repository variable.
 The plan binds the exact protocol, gold mapping, selected policy, hashes of all scorer sources and the expected-answer kinds declared by the frozen questions.
 Mismatches or unsupported scored gold fail before campaign inference.
 Each benchmark phase validates the plan before loading models and records its content ID in the run identity, so the ID is part of every receipt's run hash.
@@ -62,3 +63,6 @@ A parenthesized pair, or `x \in …`, is read as an interval only when the froze
 A question that states conflicting kinds declares none, so ordered semantics are kept.
 Freezing, campaign preflight and `qualify` validate each gold under the same declared kind that scores it, so a gold that is not a valid interval for an interval-notation question, or a finite set given for one, is refused before inference or output.
 Predictions never decide the answer kind.
+A unit, currency, degree or percent marker binds only one signed product term, and `\cot` only one argument (a braced or parenthesized group or a single atom), so `1 + 5\%`, `90 - 30^\circ` and `\cot 1 + 1` are refused rather than read as one quantity.
+A comma between a digit and exactly three digits is read as a thousands separator in a whole numeral; where it could instead separate list, tuple or set items, as in `2,500+1` or `(1,000, 2)`, the answer is refused as ambiguous.
+Interval endpoints are not ambiguous this way, because an interval has exactly two: `(12,102)` is the interval from 12 to 102, and extra commas fail the two-endpoint rule.

@@ -241,11 +241,22 @@ class Arithmetic:
             value = add(value, self.product(depth), sign)
         return value
 
-    def parse(self):
+    def _whole(self, rule, leftover):
         try:
-            value = self.sum()
+            value = rule()
         except ZeroDivisionError as exc:
             raise _ParseFailure('malformed') from exc
         if self.token:
-            raise _ParseFailure('malformed')
+            raise _ParseFailure(leftover)
         return value
+
+    def parse(self):
+        return self._whole(self.sum, 'malformed')
+
+    def term(self):
+        """One signed product term, as a unit or currency marker binds; a trailing +/- is not its operand."""
+        return self._whole(lambda: self.product(0), 'ambiguous')
+
+    def argument(self):
+        """One TeX function argument: a braced group or a single (possibly powered) atom with nothing after it."""
+        return self._whole(lambda: self.group('{', '}', 0) if self.token == '{' else self.signed(0), 'ambiguous')

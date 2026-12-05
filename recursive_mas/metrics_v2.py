@@ -22,6 +22,7 @@ _INTERVAL_REQUEST = re.compile(r'\binterval\s+notation\b')
 _ARRAY = re.compile(r'\\begin\{(p?matrix|bmatrix|Bmatrix)\}(.+)\\end\{\1\}', re.DOTALL)
 _MEMBERSHIP = re.compile(r'([A-Za-z])\s*\\in(?![A-Za-z])\s*(.+)', re.DOTALL)
 _PAIR_LIMIT = 24
+_GROUPED = re.compile(r'[0-9],[0-9]{3}(?![0-9])')
 _UNITS = {
     'degree': ('degree', 1), 'degrees': ('degree', 1),
     'inch': ('inch', 1), 'inches': ('inch', 1), 'square inches': ('inch', 2),
@@ -30,11 +31,13 @@ _UNITS = {
 }
 
 
-def _parts(text, separator):
+def _parts(text, separator, *, grouping=True):
     chunks = []
     depth = start = i = 0
     while i < len(text):
         if depth == 0 and text.startswith(separator, i):
+            if grouping and separator == ',' and i and _GROUPED.match(text, i - 1):
+                raise _ParseFailure('ambiguous')
             chunks.append(text[start:i].strip())
             if len(chunks) >= _PAIR_LIMIT:
                 raise _ParseFailure('limit_exceeded')
@@ -68,6 +71,10 @@ def _scalar(text):
     return 'scalar', sym.key(sym.Arithmetic(text).parse())
 
 
+def _term(text):
+    return 'scalar', sym.key(sym.Arithmetic(text).term())
+
+
 def _encloses(text):
     level = 0
     for i, char in enumerate(text):
@@ -92,7 +99,7 @@ def _bound_order(bound):
 def _interval(text):
     if text[:1] not in ('(', '[') or text[-1:] not in (')', ']'):
         raise _ParseFailure('unsupported')
-    ends = _parts(text[1:-1], ',')
+    ends = _parts(text[1:-1], ',', grouping=False)
     if len(ends) != 2:
         raise _ParseFailure('unsupported')
     left, right = map(_endpoint, ends)
@@ -196,11 +203,11 @@ def _answer(raw, kind=None):
     if re.fullmatch(r'[A-Z][a-z]+(?: [A-Z][a-z]+){0,3}|\([A-Z]\)', text):
         return 'text', text
     if text.startswith(r'\$'):
-        return 'quantity', 'USD', 1, _scalar(text[2:])
+        return 'quantity', 'USD', 1, _term(text[2:])
     if percent := _PERCENT.search(text):
-        return 'scalar', sym.key(sym.scale(sym.Arithmetic(text[:percent.start()]).parse(), Fraction(1, 100)))
+        return 'scalar', sym.key(sym.scale(sym.Arithmetic(text[:percent.start()]).term(), Fraction(1, 100)))
     if degree := _DEGREE.search(text):
-        return 'quantity', 'degree', 1, _scalar(text[:degree.start()])
+        return 'quantity', 'degree', 1, _term(text[:degree.start()])
     if unit := _UNIT_TAIL.search(text):
         name = ' '.join(unit[1].lower().split())
         if name not in _UNITS:
@@ -209,10 +216,9 @@ def _answer(raw, kind=None):
         exponent = unit[2] or unit[3]
         if exponent and default != 1:
             raise _ParseFailure('ambiguous')
-        return 'quantity', dimension, int(exponent) if exponent else default, _scalar(text[:unit.start()].strip())
-    if re.match(r'^\\cot(?:\s|\()', text):
-        argument = text[len(r'\cot'):].strip()
-        return 'cot', _scalar(argument)
+        return 'quantity', dimension, int(exponent) if exponent else default, _term(text[:unit.start()].strip())
+    if re.match(r'\\cot(?![A-Za-z])', text):
+        return 'cot', sym.key(sym.Arithmetic(text[len(r'\cot'):]).argument())
     if '=' in text:
         items = _parts(text, '=')
         if len(items) != 2:

@@ -146,6 +146,7 @@ class ScopedMathTests(unittest.TestCase):
             (r'[-\sqrt3, \sqrt3]', gold, False), (r'(-\sqrt3, \sqrt3]', gold, False),
             (r'(-\sqrt2, \sqrt3)', gold, False), (r'(-\sqrt3, 2)', gold, False),
             ('[-2,7]', r'x \in [-2,7]', True), ('(0, 1)', '(0, 1]', False), ('3', '3', True),
+            ('(12,102)', '(12, 102)', True), ('(12,102)', '[12, 102]', False),
         ], kind=INTERVAL)
         # Without the question's request, a parenthesized pair stays an ordered pair and membership keeps its variable.
         self.assertScores([
@@ -181,6 +182,31 @@ class ScopedMathTests(unittest.TestCase):
             (r'\boxed{12.5\%}', '1/8', True), (r'12\%', '12', False), (r'12\%', '13/100', False),
             (r'12\%', r'12^\circ', False),
         ])
+
+    def test_markers_and_functions_bind_one_operand_and_grouped_thousands_never_split(self):
+        # Valid single-operand forms keep their exact meaning; wrong values stay wrong.
+        self.assertScores([
+            (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True), (r'\cot{2x}', r'\cot(2x)', True),
+            (r'\cot(1)', r'\cot 1', True), (r'\cot 1', r'\cot 2', False),
+            (r'-5\%', '-1/20', True), (r'\frac{1}{2}\%', '1/200', True), (r'12\%', r'13\%', False),
+            (r'-30^\circ', r'-30\text{ degrees}', True), (r'90^\circ', r'60^\circ', False),
+            (r'\frac{5}{2}\text{ cm}', r'2.5\text{ cm}', True), (r'5\text{ cm}', r'8\text{ cm}', False),
+            (r'\$2.50', r'\$\frac52', True), (r'\$3', r'\$4', False),
+            ('2,500', '2500', True), (r'\$32,\!348', r'\$32348', True), ('1,000,000', '10^6', True),
+            ('2,500', '2, 500', False), ('3, 5, 7', '3,5,7', True),
+            (r'(2,12) \cup (12,102)', r'(2, 12)\cup(12, 102)', True), (r'(2,12) \cup (12,102)', '(2, 102)', False),
+        ])
+        # Trailing arithmetic is not the marker's or function's operand, so it is refused, never merged.
+        for answer, gold in ((r'\cot 1 + 1', r'\cot 2'), (r'\cot(1) \cdot 2', r'\cot 2'), (r'\cot 2x', r'\cot(2x)'),
+                             (r'1 + 5\%', r'6\%'), (r'90 - 30^\circ', r'60^\circ'),
+                             (r'3 + 5\text{ cm}', r'8\text{ cm}'), (r'\$ 1 + 2', r'\$3'), (r'\$1+\$2', r'\$3'),
+                             ('2,500+1', '2, 501'), ('1, 2,500', '1, 2500'), ('(1,000, 2)', '(1000, 2)'),
+                             (r'\{1,000, 2\}', r'\{1000, 2\}'), ('[1,000, 2,000]', '[1000, 2000]')):
+            with self.subTest(answer=answer, gold=gold):
+                score = score_math_v2(answer, gold)
+                self.assertEqual(score.gold_status, 'ok')
+                self.assertFalse(score.correct)
+                self.assertNotEqual(score.prediction_status, 'ok')
 
     def test_v1_remains_scalar_only(self):
         verdict = metrics.score_math(r'\frac34', '3/4')

@@ -34,11 +34,18 @@ class FrozenToolResult:
 
 def _stop_at_tool_tag(backend, embeds, max_new_tokens, eos, budget, *, cached, chunk_size, observe,
                       select_token, kv_bits=None):
-    """Decode one chunk with a fresh stage and the reference's 16-token tag window."""
+    """Decode one chunk with a fresh stage and the reference's 16-token tag window.
+
+    Mirrors the pinned reference rather than its evident intent: generating from embeddings,
+    Transformers gives ToolTagStoppingCriteria only the generated ids, yet it slices them from
+    the prompt length. Only a closing tag among generated tokens at or after that index stops
+    the chunk early; otherwise decoding runs to EOS or the budget and every token is charged.
+    """
 
     from ..engine import _Stage, select_greedy
 
     stage = _Stage(backend, budget, cached, chunk_size, kv_bits=kv_bits)
+    start = embeds.shape[1]
     tokens = []
     stopped_on_tool = False
     pending = embeds
@@ -48,7 +55,8 @@ def _stop_at_tool_tag(backend, embeds, max_new_tokens, eos, budget, *, cached, c
         tokens.append(token)
         if token == eos or index + 1 == max_new_tokens:
             break
-        tail = backend.tokenizer.decode(tokens[-16:], skip_special_tokens=False).lower()
+        window = tokens[start:][-16:]
+        tail = backend.tokenizer.decode(window, skip_special_tokens=False).lower() if window else ""
         if "</python>" in tail or "</search>" in tail:
             stopped_on_tool = True
             break

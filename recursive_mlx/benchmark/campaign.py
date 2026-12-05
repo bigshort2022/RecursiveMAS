@@ -24,6 +24,8 @@ def main(argv=None):
     protocol = load_protocol(args.protocol)
     if protocol.schema != 2 or protocol.synthetic != args.fixture:
         parser.error('schema 2 and an explicit matching --fixture/real policy are required')
+    if not args.fixture and args.evaluation_plan is None:
+        parser.error('real campaigns require --evaluation-plan frozen by freeze-evaluation before generation')
     duration = 0.01 if args.fixture else 1800
     if not 1 <= args.trial_limit <= 100000 or protocol.limits.timeout_s <= duration:
         parser.error('campaign requires a bounded trial cap and an operation timeout longer than the soak; '
