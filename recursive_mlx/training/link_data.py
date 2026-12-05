@@ -70,8 +70,8 @@ def _text(row, field):
     return value.strip()
 
 
-def _assistant_turn(tokenizer, prompt, answer, date):
-    messages = [{"role": "system", "content": prompts.SYSTEM_PROMPT},
+def _assistant_turn(tokenizer, prompt, answer, date, system=prompts.SYSTEM_PROMPT):
+    messages = [{"role": "system", "content": system},
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": answer}]
     options = {"tokenize": False, "add_generation_prompt": False, "enable_thinking": False,
@@ -95,14 +95,14 @@ class StageTokens:
         return len(self.input_ids) - self.assistant_start
 
 
-def _render_stage(tokenizer, vocab_size, prompt, gold, date, *, slot=None):
+def _render_stage(tokenizer, vocab_size, prompt, gold, date, *, slot=None, system=prompts.SYSTEM_PROMPT):
     # Measure the actual assistant span of the completed turn. A generation
     # prompt is not necessarily its token prefix (e.g. a Qwen thinking scaffold).
-    marked = _assistant_turn(tokenizer, prompt, _ASSISTANT, date)
+    marked = _assistant_turn(tokenizer, prompt, _ASSISTANT, date, system)
     if marked.count(_ASSISTANT) != 1:
         raise ValueError("chat template must preserve exactly one gold assistant field")
     before, after = marked.split(_ASSISTANT)
-    if _assistant_turn(tokenizer, prompt, gold, date) != before + gold + after:
+    if _assistant_turn(tokenizer, prompt, gold, date, system) != before + gold + after:
         raise ValueError("chat template does not preserve the supplied gold assistant turn")
     # The pinned MLX-LM wrapper exposes public tokenizer attributes but is
     # not callable. Fast tokenizer offsets identify the completed turn's span.

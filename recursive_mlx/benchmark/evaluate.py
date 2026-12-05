@@ -374,7 +374,7 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
         result["evaluation_plan_id"] = plan_id
         result["evaluator_policy"] = evaluator_binding["evaluator_policy"]
     if protocol.schema == 2:
-        if result["timing"]["status"] == "pass" and (
+        if result["timing"]["status"] in ("pass", "fail") and (
             not protocol.exact or parity_failures or cold_parity_failures
             or result["quality"]["status"] != "pass"
             or (protocol.comparison == "chunk" and not split_trials)

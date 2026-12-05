@@ -72,27 +72,12 @@ def _field(row, names):
     raise ValueError(f"link dataset requires nonempty {' or '.join(names)}")
 
 
-@dataclass(frozen=True, slots=True)
-class _SystemTokenizer:
-    """Select the deliberation system prompt without changing the shared chat-packer contract."""
-
-    tokenizer: object
-    system: str
-
-    @property
-    def backend_tokenizer(self):
-        return getattr(self.tokenizer, "backend_tokenizer", None)
-
-    def apply_chat_template(self, messages, **kwargs):
-        return self.tokenizer.apply_chat_template([{"role": "system", "content": self.system}, *messages[1:]], **kwargs)
-
-
-def _multi_render(tokenizer, vocab, prompt, gold, date, slots):
-    marked = _assistant_turn(tokenizer, prompt, _ASSISTANT, date)
+def _multi_render(tokenizer, vocab, prompt, gold, date, slots, system):
+    marked = _assistant_turn(tokenizer, prompt, _ASSISTANT, date, system)
     if marked.count(_ASSISTANT) != 1:
         raise ValueError("chat template must preserve exactly one gold assistant field")
     before, after = marked.split(_ASSISTANT)
-    if _assistant_turn(tokenizer, prompt, gold, date) != before + gold + after:
+    if _assistant_turn(tokenizer, prompt, gold, date, system) != before + gold + after:
         raise ValueError("chat template does not preserve the supplied gold assistant turn")
     if any(before.count(slot) != 1 or slot in after for slot in slots):
         raise ValueError("chat template must preserve each incoming latent slot exactly once before gold")
@@ -222,16 +207,15 @@ def prepare_style(row, *, style, roles, max_length, rounds, chat_date="26 Jul 20
     args = {"mas_task": family.strip().lower(), "task_type": task_type, "fn_name": fn_name}
     gold = {role: _field(row, names) for role, names in STYLE_RECORD_FIELDS[style].items()}
     *sources, target = FAMILY_ROLES[style]
+    system = prompts.get_system_prompt(style)
 
     def stage(role, prompt, markers=()):
         tokenizer, vocab = roles[role]
-        if style == "deliberation":
-            tokenizer = _SystemTokenizer(tokenizer, prompts.get_system_prompt(style))
         if len(markers) > 1:
-            tokens, slots = _multi_render(tokenizer, vocab, prompt, gold[role], chat_date, markers)
+            tokens, slots = _multi_render(tokenizer, vocab, prompt, gold[role], chat_date, markers, system)
         else:
             marker = markers[0] if markers else None
-            tokens = _render_stage(tokenizer, vocab, prompt, gold[role], chat_date, slot=marker)
+            tokens = _render_stage(tokenizer, vocab, prompt, gold[role], chat_date, slot=marker, system=system)
             slots = (tokens.slot_index,) if markers else ()
         # At least one token arrives per slot. Remove static prefixes that
         # cannot survive even that minimum before doing embedding lookups.

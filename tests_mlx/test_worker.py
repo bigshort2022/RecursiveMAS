@@ -237,9 +237,69 @@ class OwnedWorkerTests(unittest.TestCase):
         events = _Events(observer)
         events.send("first")
         events.send("second")
-        events.close()
-        events.thread.join(30)
+        events.close(time.monotonic() + 30)
         self.assertEqual(seen, ["first", "second"])
+
+    def test_close_drains_queued_events_but_never_waits_past_the_deadline(self):
+        from recursive_mlx.controller import _Events
+
+        seen, release = [], threading.Event()
+
+        def slow(event):
+            time.sleep(0.05)
+            seen.append(event)
+
+        events = _Events(slow)
+        for name in ("stopping", "stopped"):
+            events.send(name)
+        events.close(time.monotonic() + 30)
+        self.assertEqual(seen, ["stopping", "stopped"])
+        blocked = _Events(lambda event: release.wait(60))
+        blocked.send("stuck")
+        started = time.monotonic()
+        try:
+            blocked.close(started + 0.2)
+            self.assertLess(time.monotonic() - started, 5)
+            expired = _Events(lambda event: release.wait(60))
+            expired.send("stuck")
+            started = time.monotonic()
+            expired.close(started - 1)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            release.set()
+
+    def test_exit_and_terminal_seen_before_stop_time_win_even_if_processed_after_it(self):
+        import socket
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from recursive_mlx import controller
+
+        event = b'{"schema": 1, "type": "event", "event": {"schema": 1, "type": "stage"}}\n'
+        ok = b'{"schema": 1, "type": "terminal", "status": "ok", "result": {"output": "published"}}\n'
+
+        class SlowEvents:
+            # The observer stalls while the already-read terminal frame waits to be processed.
+            def send(self, event):
+                time.sleep(0.4)
+
+        for late_exit, expected in ((False, "ok"), (True, "deadline")):
+            with self.subTest(late_exit=late_exit):
+                stop_by = time.monotonic() + 0.2
+                parent, child = socket.socketpair()
+                with parent, mock.patch.object(controller, "_kill_group", return_value=-9) as kill:
+                    child.sendall(event + ok)
+                    child.close()
+                    poll = (lambda: 0 if time.monotonic() >= stop_by else None) if late_exit else (lambda: 0)
+                    process = SimpleNamespace(poll=poll, terminate=lambda: None, pid=-1)
+                    status, code, terminal = controller._exchange(process, parent, SlowEvents(), stop_by, None, 30)
+                self.assertGreaterEqual(time.monotonic(), stop_by)
+                self.assertEqual(status, expected)
+                self.assertEqual(kill.called, late_exit)
+                if late_exit:
+                    self.assertIsNone(terminal)
+                else:
+                    self.assertEqual((code, terminal["result"]), (0, {"output": "published"}))
 
     def test_inherited_lease_survives_controller_fd_close(self):
         from recursive_mlx.admission import CapacityError, accelerator_lease

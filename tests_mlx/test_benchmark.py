@@ -367,18 +367,25 @@ class BenchmarkIntegrationTests(unittest.TestCase):
         cold = [TimingPair(f"cold-{i}", 3.0, 1.5) for i in range(10)]
         passing = paired_timing(blocks, cold, warmups=2, seed=7, synthetic=False)
         self.assertEqual(passing.status, "pass")
-        for prompts, joint in ((100, "inconclusive"), (299, "pass")):
+        slower = [[TimingPair(f"{b}-{i}", 1.0, 2.0) for i in range(20)] for b in range(5)]
+        failing = paired_timing(slower, [TimingPair(f"cold-{i}", 1.5, 3.0) for i in range(10)],
+                                warmups=2, seed=7, synthetic=False)
+        self.assertEqual(failing.status, "fail")
+        # Ineligible evidence (quality not a pass) never yields a formal latency verdict in either direction.
+        for timing, prompts, joint in ((passing, 100, "inconclusive"), (passing, 299, "pass"),
+                                       (failing, 100, "inconclusive"), (failing, 299, "fail")):
             ids = tuple(map(str, range(prompts)))
             perfect = dict.fromkeys(ids, True)
             quality = paired_quality(ids, perfect, perfect, synthetic=False)
-            with self.subTest(prompts=prompts), \
-                    mock.patch.object(scoring, "paired_timing", return_value=passing), \
+            with self.subTest(timing=timing.status, prompts=prompts), \
+                    mock.patch.object(scoring, "paired_timing", return_value=timing), \
                     mock.patch.object(scoring, "paired_quality", return_value=quality):
-                score = root / f"joint-{prompts}.json"
+                score = root / f"joint-{timing.status}-{prompts}.json"
                 scoring.evaluate(protocol, reports, gold, score)
                 evidence = json.loads(score.read_text())
                 self.assertEqual(evidence["quality"]["status"], "inconclusive" if prompts == 100 else "pass")
                 self.assertEqual(evidence["timing"]["status"], joint)
+                self.assertEqual(evidence["timing"]["median_speedup"], timing.median_speedup)
 
     def test_same_bundle_axes_execute_independently_and_reject_forged_receipts(self):
         from test_runner import make_bundle

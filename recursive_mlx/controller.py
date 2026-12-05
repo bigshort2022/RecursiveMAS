@@ -48,7 +48,8 @@ class _Events:
         except queue.Full:
             pass
 
-    def close(self):
+    def close(self, deadline):
+        """Stop delivery, waiting briefly for queued events but never past the operation deadline."""
         if self.thread is not None:
             try:
                 self.queue.put_nowait(None)
@@ -58,6 +59,7 @@ class _Events:
                 except queue.Empty:
                     pass
                 self.queue.put_nowait(None)
+            self.thread.join(max(0.0, min(1.0, deadline - time.monotonic())))
 
 
 def _kill_group(process):
@@ -73,6 +75,7 @@ def _exchange(process, channel, events, deadline, cancellation, grace):
     terminal = stopped = None
     stop_by = deadline
     channel_open = True
+    exit_code = None
     while True:
         now = time.monotonic()
         if stopped is None and cancellation is not None and cancellation.is_set():
@@ -80,9 +83,13 @@ def _exchange(process, channel, events, deadline, cancellation, grace):
             stop_by = min(deadline, now + grace)
             events.send({"schema": 1, "type": "stopping", "reason": stopped})
             process.terminate()
-        if now >= stop_by:
-            return stopped or "deadline", _kill_group(process), None
-        exit_code = process.poll()
+        if exit_code is None:
+            # Only an exit observed before the stop time is timely; then its frames may still be drained.
+            if now >= stop_by:
+                return stopped or "deadline", _kill_group(process), None
+            exit_code = process.poll()
+            if exit_code is not None and time.monotonic() >= stop_by:
+                return stopped or "deadline", _kill_group(process), None
         ready = channel_open and select.select(
             [channel], [], [], 0 if exit_code is not None else min(0.025, stop_by - now)
         )[0]
@@ -190,4 +197,4 @@ def run(request: RunRequest, *, on_event=None, cancellation=None) -> RunOutcome:
     except OSError as exc:
         return outcome("crashed", message=str(exc))
     finally:
-        events.close()
+        events.close(deadline)

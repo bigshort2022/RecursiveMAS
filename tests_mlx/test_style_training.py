@@ -106,6 +106,36 @@ class StyleTrainingTests(unittest.TestCase):
         np.testing.assert_array_equal(np.array(mx.grad(sum_embeddings)(mx.array([[1010.0], [1020.0]]))),
                                       [[0.0], [1.0]])
 
+    def test_deliberation_keeps_its_system_prompt_user_turn_and_slot_when_a_template_rejects_system(self):
+        from jinja2 import TemplateError
+
+        rejecting = _tokenizer()
+        rejecting.chat_template = (
+            "{% if messages[0].role == 'system' %}{{ raise_exception("
+            "'Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}"
+            "{{ messages[0].content }}|assistant: "
+            "{% if add_generation_prompt %}<thinking>{% else %}{{ messages[1].content }}|{% endif %}"
+        )
+        roles, _, _, _, _, final, slots, _, _, _ = _case("deliberation")
+        specs = {role: (rejecting, rejecting.vocab_size) for role in roles}
+        tokens = prepare_style(_ROW, style="deliberation", roles=specs, max_length=4096, rounds=1,
+                               chat_date="29 Oct 2026")
+        # Reference training (train/outer/common.py) merges the rejected deliberation system turn into the
+        # user turn as "system\n\nuser", stripped; the user prompt keeps its incoming latent slot.
+        merged = f"{prompts.get_system_prompt('deliberation')}\n\n{final}".strip()
+        gold = _ROW["deliberation_toolcaller"]
+        before, after = _parts(f"{merged}|assistant: {gold}|", slots)
+        encode = rejecting.backend_tokenizer.encode
+        stage = tokens.final.tokens
+        self.assertEqual(stage.input_ids, (*encode(before).ids, *encode(after).ids))
+        self.assertEqual(tokens.final.slots, (len(encode(before).ids),))
+        self.assertEqual(stage.input_ids[stage.assistant_start:stage.assistant_end], tuple(encode(gold).ids))
+        broken = _tokenizer()
+        broken.chat_template = "{{ raise_exception('unsupported message layout') }}"
+        with self.assertRaisesRegex(TemplateError, "unsupported message layout"):
+            prepare_style(_ROW, style="deliberation", roles={role: (broken, broken.vocab_size) for role in roles},
+                          max_length=4096, rounds=1, chat_date="29 Oct 2026")
+
     def test_no_feedback_edges_in_first_round_and_no_reserved_text(self):
         tokenizer = _tokenizer()
         for style in ("mixture", "distillation", "deliberation"):
