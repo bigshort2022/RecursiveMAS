@@ -186,7 +186,7 @@ did not commit a receipt. There is no mid-latent resume. Deadline includes loadi
 remaining work for that invocation; already committed samples survive failures.
 Non-finite decoder/link/logit values fail the sample rather than generating a successful
 answer. A completed receipt survives process death; an uncommitted sample is recomputed.
-SIGKILL around receipt publication and cooperative SIGTERM at a controlled loading boundary
+SIGKILL around receipt publication and SIGTERM to the `run` CLI after a committed sample
 are tested. Physical power-loss durability and interrupted Metal kernels are not certified.
 Do not interpret a memory estimate or allocator setting as OS isolation.
 

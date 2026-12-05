@@ -161,9 +161,30 @@ class FrozenProtocolTests(unittest.TestCase):
                             arms={"baseline": baseline, "candidate": candidate})
             loaded = load_protocol(protocol)
             self.assertEqual(loaded.id, identity(row))
+            # Independent oracle for the canonical identity contract (sorted keys, compact separators):
+            # printf '%s' '{"arms":{"candidate":[1,2.5]},"chat_date":"26 Jul 2024","seed":7,"synthetic":true,"task":"math"}'
+            #   | shasum -a 256
+            self.assertEqual(
+                identity({"task": "math", "seed": 7, "synthetic": True, "chat_date": "26 Jul 2024",
+                          "arms": {"candidate": [1, 2.5]}}),
+                "f73e210b36284115f7ba8f7c84a11a90dc1a32765e89757dbd8a32c41273f067",
+            )
             with self.assertRaises(TypeError):
                 loaded.arms["candidate"] = loaded.arms["baseline"]
 
+
+    def test_bundles_with_different_roles_or_links_are_refused_with_a_clear_error(self):
+        from types import SimpleNamespace
+
+        from recursive_mlx.benchmark.protocol import describe_comparison
+
+        protocol = SimpleNamespace(comparison="kv", arms={"baseline": SimpleNamespace(bundle_id="a"),
+                                                          "candidate": SimpleNamespace(bundle_id="b")})
+        base = {"roles": {"solver": {}}, "link_lineage": {"inner_solver": {}}}
+        for other in ({"roles": {"solver": {}, "planner": {}}, "link_lineage": {"inner_solver": {}}},
+                      {"roles": {"solver": {}}, "link_lineage": {"outer_12": {}}}):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "same roles and links"):
+                describe_comparison(protocol, {"a": (base, None), "b": (other, None)})
 
     def test_unscoreable_gold_is_refused_before_a_campaign_starts(self):
         from types import SimpleNamespace

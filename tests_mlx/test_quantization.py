@@ -22,7 +22,8 @@ def admitted_cpu():
             yield
 
 
-def make_base(directory, *, tied, width=64, sharded=False, duplicate_head=None):
+def make_base(directory, *, tied, width=64, sharded=False, duplicate_head=None,
+              rope_parameters={"rope_type": "default", "rope_theta": 23456.0}):
     from mlx_lm.models.qwen3 import Model, ModelArgs
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -42,8 +43,10 @@ def make_base(directory, *, tied, width=64, sharded=False, duplicate_head=None):
         "vocab_size": 32,
         "max_position_embeddings": 128,
         "tie_word_embeddings": tied,
-        "rope_parameters": {"rope_type": "default", "rope_theta": 23456.0},
+        "rope_parameters": rope_parameters,
     }
+    if rope_parameters is None:
+        config["rope_theta"] = 23456.0
     model = Model(ModelArgs.from_dict({**config, "rope_theta": 23456.0}))
     weights = dict(tree_flatten(model.parameters()))
     if duplicate_head is not None:
@@ -77,6 +80,30 @@ def convert(source, output, *, bits=4, budget=None, emit=lambda event: None):
 
 
 class QuantizationTests(unittest.TestCase):
+    def test_null_rope_parameters_keep_the_effective_config_comparable(self):
+        from recursive_mlx.backend import load_backend
+        from recursive_mlx.benchmark.protocol import _check_conversion
+
+        def files(folder):
+            return {p.name: sha256(p) for p in folder.iterdir()}
+
+        def role(model):
+            return {"model": model, "revision": "r", "hidden_size": 64}
+
+        with tempfile.TemporaryDirectory() as d, admitted_cpu():
+            root = Path(d)
+            source, output = root / "float", root / "affine"
+            # Transformers writes an explicit null when a model has no RoPE parameter block.
+            make_base(source, tied=True, rope_parameters=None)
+            convert(source, output, bits=4)
+            _check_conversion((files(source), files(output)), role("float"), role("affine"), (root, root))
+            self.assertEqual(load_backend(output).model.args.rope_theta, 23456.0)
+            changed = json.loads((output / "config.json").read_text())
+            changed["rope_theta"] = 10000.0
+            (output / "config.json").write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "changed effective config"):
+                _check_conversion((files(source), files(output)), role("float"), role("affine"), (root, root))
+
     def test_reload_tied_affine4_and_untied_affine8_with_actual_coverage(self):
         from mlx_lm.utils import load_model
 

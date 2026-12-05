@@ -15,6 +15,7 @@ import os
 import platform
 import random
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -471,16 +472,24 @@ def save_checkpoint(
         "numpy_rng": (kind, words.tolist(), position, cached, gaussian),
         "generator_rng": None if numpy_generator is None else _generator_snapshot(numpy_generator.bit_generator.state),
     })
-    root.mkdir(mode=0o700)
-    _sync_directory(root.parent)
-    inventory = {
-        _TENSORS: _atomic_payload(root / _TENSORS, lambda stream: mx.save_safetensors(stream, tensors)),
-        _STATE: _atomic_payload(root / _STATE, lambda stream: _write_json(stream, payload)),
-    }
-    _sync_directory(root)
-    manifest = _json_bytes({"schema_version": _SCHEMA_VERSION, "identity": asdict(identity), "files": inventory})
-    _atomic_payload(root / _MANIFEST, lambda stream: _write_json(stream, manifest), hash_contents=False)
-    _sync_publication(root)
+    if os.path.lexists(root):
+        raise FileExistsError(f"{root} already exists")
+    stage = Path(tempfile.mkdtemp(prefix=f".pending-{root.name}-", dir=root.parent))
+    try:
+        inventory = {
+            _TENSORS: _atomic_payload(stage / _TENSORS, lambda stream: mx.save_safetensors(stream, tensors)),
+            _STATE: _atomic_payload(stage / _STATE, lambda stream: _write_json(stream, payload)),
+        }
+        manifest = _json_bytes({"schema_version": _SCHEMA_VERSION, "identity": asdict(identity), "files": inventory})
+        _atomic_payload(stage / _MANIFEST, lambda stream: _write_json(stream, manifest), hash_contents=False)
+        _sync_directory(stage)
+        if os.path.lexists(root):
+            raise FileExistsError(f"{root} already exists")
+        os.rename(stage, root)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    _sync_publication(root.parent)
 
 
 def load_checkpoint(

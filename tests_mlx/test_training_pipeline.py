@@ -70,6 +70,47 @@ class LinkDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "slot"):
             prepare_outer(gold, roles=roles, max_length=3, rounds=1)
 
+    def test_system_rejecting_template_trains_on_the_reference_merged_user_turn(self):
+        from jinja2 import TemplateError
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from tokenizers.pre_tokenizers import WhitespaceSplit
+        from transformers import PreTrainedTokenizerFast
+
+        from recursive_mas import prompts
+        from recursive_mlx.training.link_data import _assistant_turn, prepare_outer
+
+        vocab = {word: i for i, word in enumerate(("[UNK]", "solver-target", "critic-target"))}
+        body = "{% for m in messages %}<{{ m.role }}> {{ m.content }} </{{ m.role }}> {% endfor %}"
+
+        def tokenizer(template):
+            raw = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+            raw.pre_tokenizer = WhitespaceSplit()
+            result = PreTrainedTokenizerFast(tokenizer_object=raw, unk_token="[UNK]")
+            result.chat_template = template
+            return result
+
+        rejecting = tokenizer("{% if messages[0].role == 'system' %}{{ raise_exception("
+                              "'Conversation roles must alternate user/assistant/user/assistant/...') }}"
+                              "{% endif %}" + body)
+        accepting = tokenizer(body)
+        # The prompt carries edge whitespace; reference training (train/data.py) merges the rejected
+        # system turn as "system\n\nuser" and strips the merged text.
+        prompt = prompts.build_deliberation_reflector_prompt("What?")
+        self.assertNotEqual(prompt, prompt.strip())
+        expected = accepting.apply_chat_template(
+            [{"role": "user", "content": f"{prompts.SYSTEM_PROMPT}\n\n{prompt}".strip()},
+             {"role": "assistant", "content": "solver-target"}], tokenize=False)
+        self.assertEqual(_assistant_turn(rejecting, prompt, "solver-target", "26 Jul 2024"), expected)
+        with self.assertRaisesRegex(TemplateError, "unsupported message layout"):
+            _assistant_turn(tokenizer("{{ raise_exception('unsupported message layout') }}"),
+                            prompt, "solver-target", "26 Jul 2024")
+        roles = {role: (rejecting, len(vocab)) for role in ("planner", "critic", "solver")}
+        gold = {"question": "What?", "plan": "Try", "refined_plan": "critic-target", "answer": "solver-target"}
+        packed = prepare_outer(gold, roles=roles, max_length=512, rounds=2)
+        for stage, content in ((packed.solver, 1), (packed.refiner, 2)):
+            self.assertEqual(stage.input_ids[stage.assistant_start:stage.assistant_end], (content,))
+
     def test_pretokenized_outer_crops_only_before_live_slot(self):
         from recursive_mlx.training.link_data import prepare_outer
 

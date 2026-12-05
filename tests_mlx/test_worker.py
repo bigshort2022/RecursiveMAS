@@ -149,6 +149,81 @@ class OwnedWorkerTests(unittest.TestCase):
                         process, parent, controller._Events(None), time.monotonic() + 30, None, 0.1)
                 self.assertEqual((status, code), (expected, 0))
 
+    def test_cancellation_racing_completion_reports_committed_work_but_not_a_live_worker(self):
+        import socket
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from recursive_mlx import controller
+
+        ok = b'{"schema": 1, "type": "terminal", "status": "ok", "result": {"output": "published"}}\n'
+        stopped = b'{"schema": 1, "type": "terminal", "status": "cancelled", "error": {"code": "cancelled"}}\n'
+        # (frame, exit code once observed, cancellation requested, expected status). A worker still
+        # running when its stop time expires is killed and never reported as finished work.
+        cases = ((ok, 0, True, "ok"), (stopped, 1, True, "cancelled"), (ok, 1, True, "cancelled"),
+                 (b"", 0, True, "cancelled"), (ok, None, False, "deadline"), (ok, None, True, "cancelled"))
+        for frame, exit_code, cancel, expected in cases:
+            running = exit_code is None
+            with self.subTest(frame=frame, exit_code=exit_code, cancel=cancel):
+                stop = threading.Event()
+                if cancel:
+                    stop.set()
+                parent, child = socket.socketpair()
+                with parent, mock.patch.object(controller, "_kill_group", return_value=-9) as kill:
+                    child.sendall(frame)
+                    child.close()
+                    process = SimpleNamespace(poll=lambda code=exit_code: code, terminate=lambda: None, pid=-1)
+                    status, code, terminal = controller._exchange(
+                        process, parent, controller._Events(None),
+                        time.monotonic() + (0.3 if running else 30), stop, 0.2 if running else 30)
+                self.assertEqual(status, expected)
+                self.assertEqual(kill.called, running)
+                if expected == "ok":
+                    self.assertEqual((code, terminal["result"]), (0, {"output": "published"}))
+                else:
+                    self.assertIsNone(terminal)
+
+    def test_worker_reports_published_work_when_cancellation_lands_after_publication(self):
+        import io
+        import signal
+        import socket
+        from dataclasses import asdict
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from recursive_mas.contracts import Cancelled
+        from recursive_mlx import worker
+
+        request = asdict(RunRequest("smoke", Limits(timeout_s=30), memory_budget_bytes=256 * 1024**2))
+        for published, expected in ((True, "ok"), (False, "cancelled")):
+            with self.subTest(published=published):
+                def execute(request, budget, emit):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    if published:
+                        with self.assertRaises(Cancelled):
+                            budget.check()
+                        return {"output": "published"}
+                    budget.check()
+                    return {"output": "must not publish"}
+
+                payload = json.dumps({**request, "deadline": time.monotonic() + 30}).encode()
+                handlers = {signo: signal.getsignal(signo) for signo in (signal.SIGINT, signal.SIGTERM)}
+                parent, child = socket.socketpair()
+                try:
+                    with parent, mock.patch.object(worker, "_execute", execute), \
+                            mock.patch.object(sys, "argv", ["worker", str(child.detach())]), \
+                            mock.patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload))), \
+                            mock.patch.dict(os.environ):
+                        code = worker.main()
+                        frames = [json.loads(line) for line in parent.makefile("rb").read().splitlines()]
+                finally:
+                    for signo, handler in handlers.items():
+                        signal.signal(signo, handler)
+                terminal = frames[-1]
+                self.assertEqual((terminal["type"], terminal["status"], code), ("terminal", expected, int(not published)))
+                if published:
+                    self.assertEqual(terminal["result"], {"output": "published"})
+
     def test_failing_observer_callback_does_not_stop_later_event_delivery(self):
         from recursive_mlx.controller import _Events
 

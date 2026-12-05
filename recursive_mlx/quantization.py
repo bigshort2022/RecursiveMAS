@@ -348,7 +348,7 @@ def convert_base(source, output, *, bits, budget, emit, keep_float=()):
         tokenizer_probe = _tokenizer_probe(original.tokenizer)
         args = original.model.args
         width, vocab, tied = original.width, args.vocab_size, args.tie_word_embeddings
-        if "rope_parameters" in config:
+        if config.get("rope_parameters") is not None:
             # Keep the Transformers representation and also persist what the pinned
             # mlx-lm decoder actually used so standalone reload needs no overrides.
             config.update(rope_theta=args.rope_theta, rope_scaling=args.rope_scaling)

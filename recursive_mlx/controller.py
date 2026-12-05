@@ -109,7 +109,9 @@ def _exchange(process, channel, events, deadline, cancellation, grace):
                     raise ValueError("oversized worker IPC frame")
                 continue
         if exit_code is not None and not ready:
-            if stopped:
+            completed = (not buffer and exit_code == 0 and terminal is not None and terminal.get("status") == "ok"
+                         and isinstance(terminal.get("result"), dict))
+            if stopped and not completed:
                 return stopped, exit_code, None
             if (buffer or terminal is None or (terminal.get("status") == "ok") != (exit_code == 0)
                     or (terminal.get("status") == "ok" and not isinstance(terminal.get("result"), dict))):

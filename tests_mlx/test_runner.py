@@ -79,6 +79,77 @@ def make_bundle(root, *, style="sequential_light", width=8, families=None):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_sigterm_to_run_cli_cancels_without_a_partial_sample_and_keeps_committed_receipts(self):
+        import os
+        import queue
+        import signal
+        import subprocess
+        import sys
+        import threading
+        import time
+
+        from recursive_mlx.admission import accelerator_lease
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "bundle").mkdir()
+            manifest = make_bundle(root / "bundle")
+            total = 64
+            samples, output = root / "input.json", root / "out"
+            samples.write_text(json.dumps([{"id": f"s{i}", "question": "hello"} for i in range(total)]))
+            command = [sys.executable, "-B", "-m", "recursive_mlx", "run", "--bundle", str(manifest),
+                       "--input", str(samples), "--output", str(output), "--memory-budget-bytes", "50000000",
+                       "--allow-unqualified", "--max-samples", str(total), "--timeout-s", "120"]
+            cli = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            lines = queue.Queue()
+            reader = threading.Thread(target=lambda: [lines.put(line) for line in cli.stderr] and None, daemon=True)
+            reader.start()
+            events = []
+
+            def drain(timeout):
+                line = lines.get(timeout=timeout)
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    return
+                if isinstance(event, dict):
+                    events.append(event)
+
+            try:
+                ready_by = time.monotonic() + 60
+                # The committed-sample event is the observable boundary; signal only this test's CLI child.
+                while not any(e.get("type") == "sample_committed" for e in events):
+                    drain(max(0.0, ready_by - time.monotonic()))
+                cli.send_signal(signal.SIGTERM)
+                cli.wait(timeout=60)
+                result = json.loads(cli.stdout.read())
+            finally:
+                if cli.poll() is None:
+                    cli.kill()
+                    cli.wait(timeout=60)
+                cli.stdout.close()
+            reader.join(60)
+            while not lines.empty():
+                drain(0)
+            self.assertEqual(cli.returncode, 1, result)
+            self.assertEqual(result["status"], "cancelled")
+            self.assertIsNotNone(result["worker_exit"])
+            committed = [e["sample_id"] for e in events if e.get("type") == "sample_committed"]
+            self.assertTrue(1 <= len(committed) < total, committed)
+            [worker] = [e["pid"] for e in events if e.get("type") == "worker_started"]
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+            receipts = {json.loads(p.read_text())["sample_id"] for p in output.glob("sample-*.json")}
+            self.assertEqual(receipts, set(committed))
+            self.assertEqual({p.name for p in output.iterdir()} - {p.name for p in output.glob("sample-*.json")},
+                             {"run.json", ".run.lock"})
+            with accelerator_lease():
+                pass
+            resumed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+            self.assertEqual(resumed.returncode, 0, resumed.stdout)
+            summary = json.loads(resumed.stdout)
+            self.assertEqual((summary["resumed"], summary["completed"]), (len(committed), total))
+
     def test_runtime_identity_tracks_retry_extraction_not_scoring(self):
         from unittest.mock import patch
         from recursive_mlx import runner

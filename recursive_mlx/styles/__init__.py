@@ -98,11 +98,14 @@ def _decode(
     return output
 
 
-def _render(tokenizer, prompt, date):
-    messages = [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}]
-    options = dict(tokenize=not prompt.slots, add_generation_prompt=True, enable_thinking=False)
-    if date is not None:
-        options["date_string"] = date
+def apply_chat_template(tokenizer, messages, options, *, strip_merged=False):
+    """Render a system/user[/assistant] chat like the reference.
+
+    Templates without enable_thinking are retried without it. A template that rejects a
+    system turn receives it merged into the user turn; reference training strips that
+    merged text while reference inference does not.
+    """
+    options = dict(options)
 
     def apply(messages):
         try:
@@ -116,10 +119,19 @@ def _render(tokenizer, prompt, date):
     try:
         return apply(messages)
     except Exception as exc:
-        # The reference merges the system prompt into the user turn for such templates.
         if "Conversation roles must alternate" not in str(exc):
             raise
-        return apply([{"role": "user", "content": prompt.system + "\n\n" + prompt.user}])
+        system, user, *rest = messages
+        merged = system["content"] + "\n\n" + user["content"]
+        return apply([{"role": "user", "content": merged.strip() if strip_merged else merged}, *rest])
+
+
+def _render(tokenizer, prompt, date):
+    messages = [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}]
+    options = dict(tokenize=not prompt.slots, add_generation_prompt=True, enable_thinking=False)
+    if date is not None:
+        options["date_string"] = date
+    return apply_chat_template(tokenizer, messages, options)
 
 
 def _prompt_ids(tokenizer, prompt, date):

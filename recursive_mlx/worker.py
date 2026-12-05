@@ -128,7 +128,6 @@ def main():
             emit({"type": "worker_started", "operation": request.operation, "pid": os.getpid(),
                   "replicate": request.replicate})
             result = _execute(request, budget, emit)
-            budget.check()
             send({"type": "terminal", "status": "ok", "result": result})
             return 0
         except Exception as exc:

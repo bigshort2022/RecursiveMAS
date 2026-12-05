@@ -16,7 +16,6 @@ train/
 ├── train_outer.py              # outer-loop training
 ├── data.py                     # dataset loading and tokenization
 ├── model.py                    # RecursiveLink and model adapter modules
-├── mas_prompt.py               # training prompts by collaboration style
 ├── outer/
 │   ├── common.py               # shared outer-training utilities
 │   ├── sequential.py
@@ -26,6 +25,8 @@ train/
 └── data/
     └── README.md               # Hugging Face dataset mapping and local backup format
 ```
+
+Training prompts for every collaboration style live in [`recursive_mas/prompts.py`](../recursive_mas/prompts.py), shared with inference.
 
 ## 💫 Getting Start
 

@@ -39,18 +39,18 @@ from recursive_mlx.training import checkpoint as c
 
 mx.set_default_device(mx.cpu)
 root, phase = sys.argv[1:]
-replace_file = os.replace
+rename = os.rename
 
 def crash_boundary(src, dst):
-    if Path(dst).name != "manifest.json":
-        return replace_file(src, dst)
+    if Path(dst) != Path(root):
+        return rename(src, dst)
     if phase == "after":
-        replace_file(src, dst)
-    print("at manifest replace", flush=True)
+        rename(src, dst)
+    print("at checkpoint publication", flush=True)
     signal.pause()
     raise AssertionError("worker must be killed")
 
-os.replace = crash_boundary
+os.rename = crash_boundary
 c.save_checkpoint(
     root,
     identity=c.CheckpointIdentity(
@@ -327,12 +327,13 @@ class TrainingCheckpointTests(unittest.TestCase):
             self.save()
         self.assertEqual(self.load().progress, self.progress)
 
-    def test_killed_writer_cannot_promote_raw_state_or_overwrite_committed_state(self):
+    def test_killed_writer_never_occupies_or_overwrites_a_checkpoint_name(self):
         stable = self.path
         self.save()
-        for phase in ("before", "after"):
+        # The worker is paused at the rename that publishes the staged directory as checkpoint-N.
+        for update, phase in ((3, "before"), (4, "after")):
             with self.subTest(phase=phase):
-                self.path = self.root / phase
+                self.path = self.root / f"checkpoint-{update}"
                 with subprocess.Popen(
                     [sys.executable, "-c", _CRASH_WORKER, str(self.path), phase],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -340,25 +341,28 @@ class TrainingCheckpointTests(unittest.TestCase):
                     try:
                         ready, _, _ = select.select([child.stdout], [], [], 60)
                         self.assertTrue(ready, "writer did not reach publication boundary")
-                        self.assertEqual(child.stdout.readline(), "at manifest replace\n")
-                        with self.assertRaises(FileExistsError):
-                            self.save()
+                        self.assertEqual(child.stdout.readline(), "at checkpoint publication\n")
                     finally:
                         if child.poll() is None:
                             child.kill()
                         _, errors = child.communicate(timeout=60)
                     self.assertEqual(child.returncode, -signal.SIGKILL, errors)
-                self.assertTrue((self.path / "tensors.safetensors").is_file())
                 if phase == "before":
-                    with self.assertRaises(ValueError):
-                        self.load()
+                    # Interrupted private staging leaves the name free, so training can resume and save it.
+                    self.assertFalse(os.path.lexists(self.path))
+                    checkpoint.require_unpublished(self.root, [update])
+                    self.save()
+                    self.assertEqual(self.load().trainable["adapter.weight"].tolist(), [1.0, -1.0])
                 else:
+                    with self.assertRaises(FileExistsError):
+                        checkpoint.require_unpublished(self.root, [update])
+                    with self.assertRaises(FileExistsError):
+                        self.save()
                     restored = self.load()
                     self.assertEqual(restored.trainable["adapter.weight"].tolist(), [9.0, 8.0])
                     self.assertEqual(restored.progress.sampler_permutation, (0, 1, 3, 2))
         self.path = stable
         self.assertEqual(self.load().trainable["adapter.weight"].tolist(), [1.0, -1.0])
-
 
 if __name__ == "__main__":
     unittest.main()

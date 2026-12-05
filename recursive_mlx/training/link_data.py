@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from recursive_mas import prompts
 
+from ..styles import apply_chat_template
 from .config import _unique
 
 _SLOTS = (prompts.PLANNER_SLOT, prompts.REFINED_SLOT, prompts.FEEDBACK_SLOT)
@@ -73,15 +74,9 @@ def _assistant_turn(tokenizer, prompt, answer, date):
     messages = [{"role": "system", "content": prompts.SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": answer}]
-    kwargs = {"tokenize": False, "add_generation_prompt": False, "enable_thinking": False,
-              "date_string": date}
-    try:
-        rendered = tokenizer.apply_chat_template(messages, **kwargs)
-    except TypeError as exc:
-        if "enable_thinking" not in str(exc):
-            raise
-        kwargs.pop("enable_thinking")
-        rendered = tokenizer.apply_chat_template(messages, **kwargs)
+    options = {"tokenize": False, "add_generation_prompt": False, "enable_thinking": False,
+               "date_string": date}
+    rendered = apply_chat_template(tokenizer, messages, options, strip_merged=True)
     if type(rendered) is not str:
         raise ValueError("link training requires a real text chat template")
     return rendered

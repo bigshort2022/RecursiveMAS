@@ -347,6 +347,8 @@ def describe_comparison(protocol, bundles):
     baseline, candidate = protocol.arms.values()
     (a, aroot), (b, broot) = bundles[baseline.bundle_id], bundles[candidate.bundle_id]
     axis = protocol.comparison
+    if a["roles"].keys() != b["roles"].keys() or a["link_lineage"].keys() != b["link_lineage"].keys():
+        raise ValueError("compared bundles must contain the same roles and links")
     roles = {}
     for name, old in a["roles"].items():
         new = b["roles"][name]
