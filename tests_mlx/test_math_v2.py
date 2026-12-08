@@ -83,7 +83,7 @@ class ScopedMathTests(unittest.TestCase):
             (r'2(\frac12)', '1', True), (r'2\cdot\frac12', '5/2', False),
             (r'x\frac12', 'x/2', True),
             # An unbraced TeX superscript takes one token, so the fraction multiplies the power.
-            (r'x^2\frac12', 'x^2/2', True), (r'3^2\frac14', '9/4', True), (r'3^-2\frac12', '1/18', True),
+            (r'x^2\frac12', 'x^2/2', True), (r'3^2\frac14', '9/4', True), (r'3^{-2}\frac12', '1/18', True),
             (r'x^2\frac12', 'x^2', False), (r'x^{2}\frac12', 'x^2/2', True),
         ])
         for answer in (r'2\frac32', r'2\frac{x}{3}', r'2\frac{\sqrt2}{2}', r'2\frac12^2', r'1.5\frac12',
@@ -245,7 +245,7 @@ class ScopedMathTests(unittest.TestCase):
         # TeX takes one token for an unbraced superscript; cot(2)^2 means (cot 2)^2, never cot 4.
         self.assertScores([
             ('2^{10}', '1024', True), ('2^(10)', '1024', True), ('x^{23}', 'x^{23}', True), ('x^2', 'x^{2}', True),
-            ('3^-2', '1/9', True), (r'\cot(x^2)', r'\cot{x^2}', True), (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True),
+            ('3^{-2}', '1/9', True), ('3^(-2)', '1/9', True), (r'\cot(x^2)', r'\cot{x^2}', True), (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True),
             (r'1/(2\frac{1}{2})', '2/5', True), (r'1/2 \cdot \frac{1}{2}', '1/4', True),
             ('2^{10}', '1000', False), (r'\cot(x^2)', r'\cot x', False),
         ])
@@ -257,6 +257,19 @@ class ScopedMathTests(unittest.TestCase):
                 self.assertEqual(score.gold_status, 'ok')
                 self.assertFalse(score.correct)
                 self.assertNotEqual(score.prediction_status, 'ok')
+
+    def test_a_signed_unbraced_exponent_is_unsupported_in_v2_only(self):
+        # TeX superscripts only the sign in 2^-1 while plain text reads 2^(-1) = 1/2: two readings, so v2 refuses.
+        self.assertScores([(r'2^{-1}', r'\frac12', True), ('2^(-1)', '0.5', True), (r'2^{+1}', '2', True),
+                           ('2^3', '8', True), (r'2^{-1}', '2', False)])
+        for signed in ('2^-1', '2^+1', r'2^\pm1', '2^−1', 'x^-2', r'\pi^-1', '2^--1'):
+            for answer, gold in ((signed, r'\frac12'), (r'\frac12', signed)):
+                with self.subTest(answer=answer, gold=gold):
+                    score = score_math_v2(answer, gold)
+                    self.assertFalse(score.correct)
+                    self.assertEqual(score.prediction_status if answer == signed else score.gold_status, 'unsupported')
+        # v1 is frozen: it still reads the signed digit as the exponent.
+        self.assertEqual(metrics.score_math('2^-1', r'\frac{1}{2}'), metrics.Score(True, 'ok', 'ok'))
 
     def test_explicit_order_requests_keep_ordered_semantics(self):
         for question in ('Enter the three integers, separated by commas, in increasing order.',

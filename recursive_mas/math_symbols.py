@@ -221,6 +221,8 @@ class Arithmetic:
             raise _ParseFailure('unsupported' if token else 'malformed')
         if self.token == '^':
             self.take()
+            if self.token in ('+', '-'):
+                raise _ParseFailure('unsupported')
             power_of = rational(self.group('{', '}', depth) if self.token == '{' else self.signed(depth + 1, True))
             if power_of.denominator != 1:
                 raise _ParseFailure('unsupported')
