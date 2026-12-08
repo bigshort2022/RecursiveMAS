@@ -324,17 +324,30 @@ class TrainingCheckpointTests(unittest.TestCase):
 
     def test_post_rename_failed_fsync_is_uncertain_until_validated_and_synced(self):
         fsync = os.fsync
+        parent = os.stat(self.path.parent).st_ino
+        synced, failing = [], [True]
 
-        def fail_sync(fd):
-            if stat.S_ISDIR(os.fstat(fd).st_mode) and (self.path / "manifest.json").exists():
-                raise OSError(errno.EIO, "late directory fsync")
+        def record_sync(fd):
+            inode = os.fstat(fd)
+            if stat.S_ISDIR(inode.st_mode):
+                synced.append(inode.st_ino)
+                if failing[0] and inode.st_ino == parent and (self.path / "manifest.json").exists():
+                    raise OSError(errno.EIO, "late parent directory fsync")
             return fsync(fd)
 
-        with patch.object(os, "fsync", fail_sync):
+        with patch.object(os, "fsync", record_sync):
             with self.assertRaises(checkpoint.CheckpointDurabilityError):
                 self.save()
+            published = os.stat(self.path).st_ino
+            self.assertIn(published, synced)
+            synced.clear()
             with self.assertRaises(checkpoint.CheckpointDurabilityError):
                 self.load()
+            self.assertEqual(synced, [published, parent])
+            failing[0] = False
+            synced.clear()
+            self.assertEqual(self.load().progress, self.progress)
+            self.assertEqual(synced, [published, parent])
         with self.assertRaises(FileExistsError):
             self.save()
         self.assertEqual(self.load().progress, self.progress)

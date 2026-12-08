@@ -65,6 +65,7 @@ The plan does not change the numerical generation identity, and the legacy score
 
 `strict-math-v2` treats a bare comma enumeration as an unordered solution set only when the gold is an explicit set (braces or `\pm`) or the frozen question says `Enter … solutions/roots/values/integers/zeros, separated by commas` or asks to `Find the [real/integer/complex/rational] roots/solutions/zeros of/to …`.
 Otherwise it stays an ordered sequence; "Compute the sum of the roots" and requests for coordinates or named values are not solution-set requests.
+An explicit order request (`in increasing order`, `in order`, `from least to greatest`) always keeps ordered semantics, even beside a solution-set request.
 A parenthesized pair, or `x \in …`, is read as an interval only when the frozen question asks for interval notation; otherwise `(a, b)` stays an ordered pair against another tuple, and its comparison with an interval or membership is unsupported.
 A question that states conflicting kinds declares none, so ordered semantics are kept.
 Freezing, campaign preflight and `qualify` validate each gold under the same declared kind that scores it, so a gold that is not a valid interval for an interval-notation question, or a finite set given for one, is refused before inference or output.
@@ -76,5 +77,6 @@ An equation is divided exactly by the coefficient of its leading variable term o
 Unsupported predictions stay in the paired quality N as not correct, and an unsupported gold blocks freezing.
 A text answer is compared literally: `\text{…}`, `\mbox{…}` or capitalized words match only the identical case-sensitive words after whitespace collapse, so `\text{Odd}` against `\text{odd}` is not correct; v2 has no case folding, synonyms or natural-language equivalence.
 When the frozen question declares a solution set, commas separate solutions before any thousands reading (`-2,100` is {-2, 100}); `,\!` remains explicit thousands notation.
+An explicit set gold alone does not grant that split: against `\{2, 500\}`, `2,500` is ambiguous, and an item with a leading zero after a comma, as in `1,000` or `1,050`, is ambiguous under any set reading.
 A comma between a digit and exactly three digits is read as a thousands separator in a whole numeral; where it could instead separate list, tuple or set items, as in `2,500+1` or `(1,000, 2)`, the answer is refused as ambiguous.
 Interval endpoints are not ambiguous this way, because an interval has exactly two: `(12,102)` is the interval from 12 to 102, and extra commas fail the two-endpoint rule.

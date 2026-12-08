@@ -19,6 +19,9 @@ _ENUMERATION = re.compile(r'\bEnter\s+(?:all\s+(?:the\s+)?|the\s+)?(?:[a-z]+\s+)
 _ROOT_REQUEST = re.compile(r'\bFind\s+(?:all\s+(?:the\s+)?|the\s+)(?:(?:real|integer|complex|rational)\s+)?'
                            r'(?:roots|solutions|zeros)\s+(?:of|to)\b')
 _INTERVAL_REQUEST = re.compile(r'\binterval\s+notation\b')
+_ORDER_REQUEST = re.compile(r'\bin\s+(?:(?:increasing|decreasing|ascending|descending)\s+)?order\b'
+                            r'|\bfrom\s+(?:least|smallest)\s+to\s+(?:greatest|largest)\b'
+                            r'|\bfrom\s+(?:greatest|largest)\s+to\s+(?:least|smallest)\b', re.IGNORECASE)
 _ARRAY = re.compile(r'\\begin\{(p?matrix|bmatrix|Bmatrix)\}(.+)\\end\{\1\}', re.DOTALL)
 _MEMBERSHIP = re.compile(r'([A-Za-z])\s*\\in(?![A-Za-z])\s*(.+)', re.DOTALL)
 _PAIR_LIMIT = 24
@@ -171,7 +174,7 @@ def _variables(term):
     return tuple(factor for factor in term if factor[0] not in ('i', r'\pi') and not factor[0].startswith('#'))
 
 
-def _answer(raw, kind=None):
+def _answer(raw, kind=None, *, declared=True):
     text = _format(raw)
     if len(text) > _MAX_EXPRESSION:
         raise _ParseFailure('limit_exceeded')
@@ -233,7 +236,9 @@ def _answer(raw, kind=None):
     # Parse valid grouped numerals as scalar before considering a loose comma-separated list.
     enumeration = kind == SOLUTION_SET
     if ',' in text and (enumeration or not re.fullmatch(r'[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?', text)):
-        items = _parts(text, ',', grouping=not enumeration)
+        if enumeration and re.search(r'[0-9],0[0-9]{2}(?![0-9])', text):
+            raise _ParseFailure('ambiguous')
+        items = _parts(text, ',', grouping=not (enumeration and declared))
         if len(items) > 1:
             values = tuple(map(_scalar, items))
             if enumeration and len(set(values)) == len(values):
@@ -245,8 +250,11 @@ def _answer(raw, kind=None):
 def answer_kind(question):
     """Expected-answer kind stated by the frozen question itself, never inferred from any answer.
 
-    Conflicting statements leave the kind undeclared, so ordered semantics are kept.
+    Conflicting statements leave the kind undeclared, so ordered semantics are kept,
+    and an explicit order request always keeps them.
     """
+    if _ORDER_REQUEST.search(question):
+        return None
     kinds = {kind for kind, request in ((SOLUTION_SET, _ENUMERATION), (SOLUTION_SET, _ROOT_REQUEST),
                                         (INTERVAL, _INTERVAL_REQUEST)) if request.search(question)}
     return kinds.pop() if len(kinds) == 1 else None
@@ -265,6 +273,8 @@ def score_math(prediction, gold, *, answer_kind=None):
 
     A bare comma enumeration is a solution set only when the frozen question declares one
     or the gold is itself an explicit set; otherwise it remains an ordered sequence.
+    Only a declared set splits a comma before three digits (-2,100 is {-2, 100}); against an explicit set
+    gold alone that comma is ambiguous, and a leading-zero item such as 1,000 or 1,050 is ambiguous in any set.
     A parenthesized pair or membership is an interval only when the question requests interval notation;
     a finite set contradicts that request and fails closed instead of changing either meaning.
     An equation compared with an untyped scalar is unsupported: x = 5 is neither confirmed nor refuted by 5.
@@ -275,9 +285,10 @@ def score_math(prediction, gold, *, answer_kind=None):
     if answer_kind not in (None, SOLUTION_SET, INTERVAL):
         raise ValueError('unknown expected answer kind')
     gold_status, expected = _parse(gold, lambda text: _answer(text, answer_kind), gsm_gold=True)
+    declared = answer_kind is not None
     if answer_kind is None and gold_status == 'ok' and expected[0] == 'set':
         answer_kind = SOLUTION_SET
-    prediction_status, predicted = _parse(prediction, lambda text: _answer(text, answer_kind))
+    prediction_status, predicted = _parse(prediction, lambda text: _answer(text, answer_kind, declared=declared))
     if prediction_status == gold_status == 'ok' and _unresolved(predicted, expected):
         prediction_status = 'unsupported'
     return Score(prediction_status == gold_status == 'ok' and predicted == expected, prediction_status, gold_status)

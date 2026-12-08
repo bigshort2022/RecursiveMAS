@@ -185,6 +185,51 @@ def _tiny_base(directory):
     _chat_tokenizer().save_pretrained(str(directory))
 
 
+class RoleAccumulationTests(unittest.TestCase):
+    def test_unequal_microbatches_weight_every_supervised_token_equally(self):
+        """Oracle: the closed-form mean squared error over all four tokens and its gradient
+        2/N * sum((w.x - y) x); a mean of the two microbatch means would weight the lone token 3x."""
+        import mlx.core as mx
+        import mlx.nn as nn
+        import numpy as np
+
+        from recursive_mlx.training.role import accumulate_microbatches
+
+        model = nn.Linear(2, 1, bias=False)
+        model.weight = mx.array([[0.5, -1.0]])
+
+        def token_loss(model, x, y):
+            errors = (model(x)[:, 0] - y) ** 2
+            return errors.mean(), mx.array(x.shape[0])
+
+        xs = [[[1.0, 2.0]], [[0.0, 1.0], [3.0, -1.0], [2.0, 2.0]]]
+        ys = [[4.0], [1.0, 0.0, -2.0]]
+        grads, loss, tokens = accumulate_microbatches(
+            nn.value_and_grad(model, token_loss), model,
+            ((mx.array(x), mx.array(y)) for x, y in zip(xs, ys)))
+        x, y = np.array(xs[0] + xs[1]), np.array(ys[0] + ys[1])
+        residual = x @ np.array([0.5, -1.0]) - y
+        self.assertEqual(tokens, 4)
+        self.assertAlmostEqual(loss, float(np.mean(residual ** 2)), places=5)
+        np.testing.assert_allclose(np.array(grads["weight"]), [2 / 4 * residual @ x], rtol=1e-6)
+        self.assertNotAlmostEqual(loss, float(np.mean([residual[0] ** 2, np.mean(residual[1:] ** 2)])), places=3)
+
+    def test_empty_or_nonfinite_microbatch_is_refused(self):
+        import mlx.core as mx
+        import mlx.nn as nn
+
+        from recursive_mlx.training.role import accumulate_microbatches
+
+        model = nn.Linear(1, 1, bias=False)
+        for loss, count in ((1.0, 0), (float("nan"), 1)):
+            with self.subTest(loss=loss, count=count):
+                def fixed(model, x):
+                    return (model(x) * 0).sum() + loss, mx.array(count)
+
+                with self.assertRaisesRegex(ValueError, "empty or nonfinite"):
+                    accumulate_microbatches(nn.value_and_grad(model, fixed), model, [(mx.ones((1, 1)),)])
+
+
 class RoleTrainingTests(unittest.TestCase):
     def test_actual_quantized_training_reload_and_exact_continuation(self):
         from recursive_mlx import resources
@@ -231,7 +276,9 @@ class RoleTrainingTests(unittest.TestCase):
             full = train_role(config_path, uninterrupted, budget=budget(), emit=events.append)
             updates = [e for e in events if e["type"] == "optimizer_update"]
             self.assertEqual([e["update"] for e in updates], [1, 2])
-            self.assertLess(updates[1]["learning_rate"], updates[0]["learning_rate"])
+            # Cosine decay over 2 updates, 0.01 * (1 + cos(pi * k / 2)) / 2 for update k + 1.
+            for event, k in zip(updates, (0, 1)):
+                self.assertAlmostEqual(event["learning_rate"], 0.01 * (1 + math.cos(math.pi * k / 2)) / 2, places=7)
             self.assertEqual(full["final_eval"]["update"], 2)
             self.assertTrue(math.isfinite(full["final_eval"]["loss"]))
             held_out = [json.loads(line) for line in (uninterrupted / "splits" / "test.jsonl").read_text().splitlines()]

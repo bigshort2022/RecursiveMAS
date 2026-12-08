@@ -237,6 +237,36 @@ class ScopedMathTests(unittest.TestCase):
                 self.assertFalse(score.correct)
                 self.assertNotEqual(score.prediction_status, 'ok')
 
+    def test_explicit_order_requests_keep_ordered_semantics(self):
+        for question in ('Enter the three integers, separated by commas, in increasing order.',
+                         'Find the roots of $p(x)$ in increasing order, separated by commas.',
+                         'Enter all the solutions, separated by commas, from least to greatest.',
+                         'Find all the solutions to $x^3=x$. List them in decreasing order.'):
+            with self.subTest(question=question):
+                kind = answer_kind(question)
+                self.assertIsNone(kind)
+                self.assertScores([('3, 4, 5', '3, 4, 5', True), ('5, 3, 4', '3, 4, 5', False)], kind=kind)
+        self.assertEqual(answer_kind('Enter all the solutions, separated by commas.'), SOLUTION_SET)
+        self.assertScores([('5, 3, 4', '3, 4, 5', True)], kind=SOLUTION_SET)
+
+    def test_grouping_shaped_commas_never_gain_a_set_reading(self):
+        # 1,000 is one thousand or {1, 0}; 2,500 against {2, 500} is one number or two: unresolved, never correct.
+        for answer, gold, kind in (('1,000', r'\{0, 1\}', None), ('2,500', r'\{2, 500\}', None),
+                                   ('1,050', r'\{1, 50\}', None), ('1,000', '0, 1', SOLUTION_SET),
+                                   ('1,050', '50, 1', SOLUTION_SET)):
+            with self.subTest(answer=answer, gold=gold):
+                score = score_math_v2(answer, gold, answer_kind=kind)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status),
+                                 (False, 'ambiguous', 'ok'))
+        for answer, gold in (('0, 1', '1,000'), ('1, 50', '1,050')):
+            with self.subTest(answer=answer, gold=gold):
+                score = score_math_v2(answer, gold, answer_kind=SOLUTION_SET)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status),
+                                 (False, 'ok', 'ambiguous'))
+        self.assertScores([('0, 1', r'\{1, 0\}', True), ('2, 500', r'\{2, 500\}', True), ('1,000', '1000', True),
+                           (r'1,\!000', '1000', True), ('1000, 2', r'\{2, 1000\}', True)])
+        self.assertScores([('-2,100', '100, -2', True), ('1, 0', '0, 1', True)], kind=SOLUTION_SET)
+
     def test_declared_solution_sets_split_commas_before_any_thousands_reading(self):
         self.assertScores([
             ('100, -2', '-2,100', True), ('2, -100', '-2,100', False), ('-2100', '-2,100', False),

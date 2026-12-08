@@ -234,6 +234,53 @@ class LinkTrainingTests(unittest.TestCase):
         link.update(tree_unflatten(list(updated.items())))
         self.assertLess(loss().item(), before.item())
 
+    @unittest.skipUnless(importlib.util.find_spec('torch') and importlib.util.find_spec('transformers'),
+                         'pinned PyTorch/Transformers optimizer oracle unavailable')
+    def test_inner_adamw_groups_clipping_and_schedule_match_pytorch(self):
+        """Oracle: torch AdamW(betas .9/.95) over train_inner.build_optimizer's groups (decay only for
+        non-bias matrices), clip_grad_norm_, and transformers' cosine warmup schedule. Summed microbatch
+        gradients carry the 1/acc^2 Accelerate scale checked against real Accelerate elsewhere."""
+        import torch
+        from transformers import get_cosine_schedule_with_warmup
+
+        from recursive_mlx.training.optim import adamw_step, inner_gradient_scale, learning_rate_at
+
+        initial = {'layer.weight': [[1.0, 2.0]], 'layer.bias': [3.0], 'pre_ln.weight': [0.6, -1.4]}
+        raw_grads = [
+            {'layer.weight': [[2.0, -3.0]], 'layer.bias': [2.5], 'pre_ln.weight': [-0.9, 0.8]},
+            {'layer.weight': [[1.0, 2.0]], 'layer.bias': [-1.0], 'pre_ln.weight': [0.6, 0.5]},
+        ]
+        pt = {name: torch.nn.Parameter(torch.tensor(value)) for name, value in initial.items()}
+        groups = [{'params': [p for n, p in pt.items() if not (p.ndim == 1 or n.endswith('.bias'))],
+                   'weight_decay': 0.2, 'lr': 0.1},
+                  {'params': [p for n, p in pt.items() if p.ndim == 1 or n.endswith('.bias')],
+                   'weight_decay': 0.0, 'lr': 0.1}]
+        optimizer = torch.optim.AdamW(groups, betas=(0.9, 0.95))
+        scheduler = get_cosine_schedule_with_warmup(optimizer, num_warmup_steps=2, num_training_steps=4,
+                                                    num_cycles=0.5)
+        params, state = {name: mx.array(value) for name, value in initial.items()}, {}
+        for step in range(1, 5):
+            rate = optimizer.param_groups[0]['lr']
+            self.assertAlmostEqual(learning_rate_at(0.1, step - 1, schedule='cosine', warmup_steps=2,
+                                                    total_steps=4), rate)
+            summed = {name: sum(np.array(batch[name]) * (-1) ** (step + j) for j, batch in enumerate(raw_grads))
+                      for name in initial}
+            for name, parameter in pt.items():
+                parameter.grad = torch.tensor(summed[name] * inner_gradient_scale(2), dtype=torch.float32)
+            torch.nn.utils.clip_grad_norm_(pt.values(), 0.3)
+            optimizer.step()
+            scheduler.step()
+            params, state = adamw_step(params, {name: mx.array(value) for name, value in summed.items()}, state,
+                                       learning_rate=rate, weight_decay=0.2, inner=True, max_grad_norm=0.3,
+                                       gradient_scale=inner_gradient_scale(2))
+            for name, parameter in pt.items():
+                np.testing.assert_allclose(np.array(params[name]), parameter.detach().numpy(), rtol=1e-5, atol=1e-6)
+                moments = optimizer.state[parameter]
+                np.testing.assert_allclose(np.array(state[name].mean), moments['exp_avg'].numpy(),
+                                           rtol=1e-5, atol=1e-7)
+                np.testing.assert_allclose(np.array(state[name].variance), moments['exp_avg_sq'].numpy(),
+                                           rtol=1e-5, atol=1e-9)
+
     @unittest.skipUnless(importlib.util.find_spec('torch'), 'optional independent PyTorch oracle unavailable')
     def test_near_zero_cosine_gradient_matches_pytorch(self):
         import torch

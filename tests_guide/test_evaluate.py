@@ -272,14 +272,20 @@ class EvaluateTestCase(unittest.TestCase):
 
 
 class SchemaTwoScoringTest(EvaluateTestCase):
-    def evaluator_digest(self):
-        # The independent evaluator identity: sha256 over each grading source file's sha256 digest.
-        from recursive_mas import answers
+    def test_grader_identity_is_the_documented_digest_of_digests(self):
+        # Oracle computed outside Python with openssl: sha256 of the two fixture files' binary sha256
+        # digests, answer grading first and answer extraction second.
+        with tempfile.TemporaryDirectory() as tmp:
+            grading, extraction = Path(tmp) / "grading.py", Path(tmp) / "answers.py"
+            grading.write_bytes(b"answer grading fixture\n")
+            extraction.write_bytes(b"answer extraction fixture\n")
+            with mock.patch.object(evaluate.answer_grading, "__file__", str(grading)), \
+                    mock.patch.object(evaluate.answers, "__file__", str(extraction)):
+                self.assertEqual(evaluate.grader_sha256(),
+                                 "509a264deb780cf3859ed4bd01aca312589b918ab8a269b2791acc80fd6fb798")
 
-        digest = hashlib.sha256()
-        for path in (answer_grading.__file__, answers.__file__):
-            digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
-        return digest.hexdigest()
+    def evaluator_digest(self):
+        return evaluate.grader_sha256()
 
     def test_schema_two_runs_are_scored_by_the_current_independent_evaluator(self):
         self.evaluate(fake=FakeMLX(self.texts, schema=2))

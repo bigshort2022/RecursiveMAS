@@ -552,6 +552,7 @@ def load_checkpoint(
             _match_tensors(optimizer, expected_optimizer, "optimizer")
         mx.eval(tensors, mlx_rng)
     _sync_publication(root)
+    _sync_publication(root.parent)
     return LoadedCheckpoint(identity, progress, trainable, optimizer, state["optimizer_state"],
                             mlx_rng, python_rng, numpy_rng, state["generator_rng"])
 

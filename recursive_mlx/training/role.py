@@ -202,12 +202,32 @@ def _restore(cfg, *, optimizer, model, sampler, trainable, identity, flatten, un
     return progress.update, list(progress.step_history), warm_hash
 
 
+def accumulate_microbatches(loss_grad, model, microbatches):
+    """Token-weighted mean loss and gradient over microbatches, as if they were one batch."""
+    import mlx.core as mx
+    from mlx.utils import tree_map
+
+    combined = None
+    token_count, loss_total = 0, 0.0
+    for batch in microbatches:
+        (loss, n), grads = loss_grad(model, *batch)
+        weighted = tree_map(lambda g: g * n, grads)
+        combined = weighted if combined is None else tree_map(lambda a, b: a + b, combined, weighted)
+        mx.eval(loss, n, combined)
+        count, value = n.item(), loss.item()
+        if not count or not math.isfinite(value):
+            raise ValueError("role training produced empty or nonfinite supervision")
+        token_count += count
+        loss_total += value * count
+    return tree_map(lambda g: g / token_count, combined), loss_total / token_count, token_count
+
+
 def _run_training(cfg, *, model, loader, base, batches, run_identity, output, budget, emit):
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
     import numpy as np
-    from mlx.utils import tree_flatten, tree_map, tree_unflatten
+    from mlx.utils import tree_flatten, tree_unflatten
     from mlx_lm.tuner.trainer import default_loss, iterate_batches
 
     random.seed(cfg.seed)
@@ -257,23 +277,14 @@ def _run_training(cfg, *, model, loader, base, batches, run_identity, output, bu
     def make_batch(rows):
         return _batch(mx, iterate_batches, rows, cfg.max_length)
 
-    for update in range(completed + 1, total_updates + 1):
-        model.train()
-        combined = None
-        token_count, loss_total = 0, 0.0
+    def microbatches():
         for _ in range(cfg.accumulation_steps):
             budget.check()
-            rows = [batches["train"][i] for i in sampler.next(cfg.batch_size)]
-            (loss, n), grads = loss_grad(model, *make_batch(rows))
-            weighted = tree_map(lambda g: g * n, grads)
-            combined = weighted if combined is None else tree_map(lambda a, b: a + b, combined, weighted)
-            mx.eval(loss, n, combined)
-            count, value = n.item(), loss.item()
-            if not count or not math.isfinite(value):
-                raise ValueError("role training produced empty or nonfinite supervision")
-            token_count += count
-            loss_total += value * count
-        grads = tree_map(lambda g: g / token_count, combined)
+            yield make_batch([batches["train"][i] for i in sampler.next(cfg.batch_size)])
+
+    for update in range(completed + 1, total_updates + 1):
+        model.train()
+        grads, mean_loss, token_count = accumulate_microbatches(loss_grad, model, microbatches())
         finite = mx.all(mx.stack([mx.all(mx.isfinite(g)) for _, g in tree_flatten(grads)]))
         if not finite.item():
             raise ValueError("nonfinite LoRA gradients")
@@ -286,7 +297,7 @@ def _run_training(cfg, *, model, loader, base, batches, run_identity, output, bu
             raise ValueError("nonfinite updated LoRA weights or optimizer state")
         _check_peak(mx, budget)
         microstep = update * cfg.accumulation_steps
-        record = {"microstep": microstep, "update": update, "loss": loss_total / token_count,
+        record = {"microstep": microstep, "update": update, "loss": mean_loss,
                   "supervised_tokens": token_count, "learning_rate": optimizer.learning_rate.item()}
         if cfg.eval_every and microstep % cfg.eval_every == 0 and update < total_updates:
             record["validation"] = _evaluate(mx, model, batches["valid"], cfg, update=update, budget=budget,

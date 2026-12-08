@@ -33,7 +33,7 @@ jobs:
       - run: |
           test -x "$MLX_PYTHON"
           "$MLX_PYTHON" -m recursive_mlx smoke --cache ordinary --rounds 3
-          for suite in worker worker_profiles release_campaigns native_pipeline; do
+          for suite in worker worker_profiles release_campaigns native_pipeline benchmark reference_arm recovery; do
             "$MLX_PYTHON" -m unittest discover -s tests_mlx -p "test_${suite}.py" -v
           done
 
