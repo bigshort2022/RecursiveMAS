@@ -13,6 +13,7 @@ from recursive_mlx.runner import execute_sample, load_roles, read_samples, runti
 
 from .measure import _arm_result, _residency, _work
 from .protocol import Trial, load_bundles, load_protocol
+from .report import REAL_SOAK_SECONDS, SOAK_TIMEOUT_ALLOWANCE_S
 
 
 def soak(request, budget, emit):
@@ -26,10 +27,12 @@ def soak(request, budget, emit):
     if not request.allow_unqualified:
         raise ValueError('candidate soak requires --allow-unqualified')
     duration = request.soak_duration_s
-    if not protocol.synthetic and duration < 1800:
-        raise ValueError('real soak must request at least 1800 seconds of completed resident inference')
-    if duration >= budget.limits.timeout_s:
-        raise ValueError('soak duration must leave time for model load and reaping')
+    if not protocol.synthetic and duration < REAL_SOAK_SECONDS:
+        raise ValueError(f'real soak must request at least {REAL_SOAK_SECONDS} seconds of completed resident inference')
+    allowance = 0 if protocol.synthetic else SOAK_TIMEOUT_ALLOWANCE_S
+    if budget.limits.timeout_s <= duration + allowance:
+        raise ValueError(f'soak timeout must exceed its duration plus a {allowance:g} s allowance '
+                         'for model load, compilation, warmup and reaping')
     name = request.soak_arm
     arm = protocol.arms[name]
     if arm.backend != 'mlx':

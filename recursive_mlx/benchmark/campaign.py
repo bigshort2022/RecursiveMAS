@@ -10,6 +10,7 @@ from recursive_mlx.results import private_directory
 
 from .evaluate import evaluation_inputs
 from .protocol import load_protocol
+from .report import MIN_QUALITY_PROMPTS, REAL_SOAK_SECONDS, SOAK_TIMEOUT_ALLOWANCE_S
 
 
 _LATENCY = ('median_speedup', 'median_speedup_lower95', 'p95_ratio', 'p95_ratio_upper95')
@@ -32,13 +33,17 @@ def main(argv=None):
         parser.error('schema 2 and an explicit matching --fixture/real policy are required')
     if not args.fixture and args.evaluation_plan is None:
         parser.error('real campaigns require --evaluation-plan frozen by freeze-evaluation before generation')
-    duration = 0.01 if args.fixture else 1800
-    if not 1 <= args.trial_limit <= 100000 or protocol.limits.timeout_s <= duration:
-        parser.error('campaign requires a bounded trial cap and an operation timeout longer than the soak; '
-                     'one absolute deadline must also cover model load, compilation, warmup and teardown')
+    duration = 0.01 if args.fixture else REAL_SOAK_SECONDS
+    allowance = 0 if args.fixture else SOAK_TIMEOUT_ALLOWANCE_S
+    if not 1 <= args.trial_limit <= 100000 or protocol.limits.timeout_s <= duration + allowance:
+        parser.error(f'campaign requires a bounded trial cap and an operation timeout longer than the soak '
+                     f'plus a {allowance:g} s allowance; one absolute deadline must also cover model load, '
+                     'compilation, warmup and teardown')
+    warm = {sample for block in protocol.warm_blocks for sample in block}
     if not args.fixture and (len(protocol.warmups) < 2 or len(protocol.warm_blocks) < 5
-                             or sum(map(len, protocol.warm_blocks)) < 100 or len(protocol.cold_prompts) < 10):
-        parser.error('real campaigns require the predeclared minimum warmups, blocks, prompts and cold pairs')
+                             or len(warm) < MIN_QUALITY_PROMPTS or len(protocol.cold_prompts) < 10):
+        parser.error(f'real campaigns require the predeclared minimum warmups, blocks, cold pairs and '
+                     f'{MIN_QUALITY_PROMPTS} distinct warm prompts, the fewest the quality gate can pass')
     try:
         evaluation_inputs(protocol, args.gold, args.evaluation_plan)
     except ValueError as exc:

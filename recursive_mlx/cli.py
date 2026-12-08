@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Event, current_thread, main_thread
 
 from recursive_mas.contracts import CACHE_POLICIES, Limits, RunRequest, chat_date
+from recursive_mlx.benchmark.report import REAL_SOAK_SECONDS
 
 
 class UsageError(ValueError):
@@ -68,7 +69,7 @@ def parser():
     soak = sub.add_parser("soak", help="Run one bounded resident profile with fresh trial caches.")
     soak.add_argument("--protocol", type=Path, required=True)
     soak.add_argument("--arm", choices=("baseline", "candidate"), default="candidate")
-    soak.add_argument("--duration-s", type=float, default=1800)
+    soak.add_argument("--duration-s", type=float, default=REAL_SOAK_SECONDS)
     soak.add_argument("--trial-limit", type=int, default=10000)
     for campaign, seconds in ((benchmark, 120), (soak, 2700)):
         _work_limits(campaign, seconds=seconds)
@@ -239,7 +240,7 @@ def main(argv=None):
                                         max_samples=args.max_samples, timeout_s=args.timeout_s),
                     config=str(args.protocol), output=str(args.output), benchmark_trial=getattr(args, "cold_trial", None),
                     evaluation_plan=str(args.evaluation_plan) if getattr(args, "evaluation_plan", None) else None,
-                    soak_arm=getattr(args, "arm", "candidate"), soak_duration_s=getattr(args, "duration_s", 1800),
+                    soak_arm=getattr(args, "arm", "candidate"), soak_duration_s=getattr(args, "duration_s", REAL_SOAK_SECONDS),
                     soak_trial_limit=getattr(args, "trial_limit", 10000),
                     memory_budget_bytes=args.memory_budget_bytes, reserve_bytes=args.host_reserve_bytes,
                     allow_unqualified=args.allow_unqualified,

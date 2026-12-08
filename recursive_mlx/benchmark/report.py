@@ -71,6 +71,13 @@ def _relative_binomial_terms(n: int, k: int, odds: float) -> Iterable[float]:
         yield term
 
 
+# The fewest distinct prompts whose zero-loss bound can pass the quality gate (299 at alpha 0.05, margin 1%).
+MIN_QUALITY_PROMPTS = next(n for n in range(1, 10_000) if exact_upper_loss_bound(0, n) <= QUALITY_MARGIN)
+REAL_SOAK_SECONDS = 1800
+# Model load, compilation, warmup and teardown that the soak's absolute deadline must also cover.
+SOAK_TIMEOUT_ALLOWANCE_S = 600
+
+
 def paired_quality(
     prompt_ids: Iterable[str],
     baseline: Mapping[str, bool | None],

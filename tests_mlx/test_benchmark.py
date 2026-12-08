@@ -242,6 +242,70 @@ class FrozenProtocolTests(unittest.TestCase):
             self.assertIn("operation timeout longer than the soak", child.stderr)
             self.assertFalse(output.exists())
 
+    def test_real_campaign_and_soak_refuse_unpassable_size_or_deadline_before_loading(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from recursive_mas.contracts import Budget, Limits, RunRequest
+        from recursive_mlx.benchmark import campaign, soak
+
+        # Oracle: with zero losses the one-sided 95% Clopper-Pearson bound is 1 - 0.05**(1/n), which is
+        # 0.010019 at n=298 and 0.009969 at n=299 against the 1% margin; the soak floor is 1800 s plus 600 s.
+        self.assertGreater(1 - 0.05 ** (1 / 298), 0.01)
+        self.assertLessEqual(1 - 0.05 ** (1 / 299), 0.01)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arm = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
+                   "compile_selection": False, "chunk_size": None, "solver_only": False}
+
+            def frozen(prompts, timeout):
+                warm = [[f"p{b}-{i}" for i in range(b, prompts, 5)] for b in range(5)]
+                ids = ["w0", "w1", *(x for block in warm for x in block), *(f"c{i}" for i in range(10))]
+                source = root / "input.json"
+                source.write_text(json.dumps([{"id": x, "question": "2+2?"} for x in ids]))
+                protocol = root / "protocol.json"
+                raw = _protocol(source, protocol, comparison="affine", synthetic=False, warmups=["w0", "w1"],
+                                warm_blocks=warm, cold_prompts=[f"c{i}" for i in range(10)],
+                                limits={"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
+                                        "max_samples": 1000, "timeout_s": timeout},
+                                arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}})
+                return protocol, raw
+
+            for prompts, timeout, admitted in ((299, 2401, True), (298, 2401, False), (1000, 2400, False),
+                                               (1000, 2399, False), (1000, 1801, False), (1000, 2400.5, True)):
+                with self.subTest(prompts=prompts, timeout=timeout):
+                    protocol, _ = frozen(prompts, timeout)
+                    self.assertEqual(len({x for block in load_protocol(protocol).warm_blocks for x in block}), prompts)
+                    stderr = io.StringIO()
+                    reached = mock.Mock(side_effect=ValueError("preflight reached gold hashing"))
+                    with mock.patch.object(campaign, "evaluation_inputs", reached), \
+                            mock.patch.object(campaign.subprocess, "run", side_effect=AssertionError("ran a step")), \
+                            redirect_stderr(stderr), self.assertRaises(SystemExit):
+                        campaign.main(["--protocol", str(protocol), "--gold", str(root / "gold.json"),
+                                       "--evaluation-plan", str(root / "plan.json"), "--output", str(root / "out"),
+                                       "--trial-limit", "10"])
+                    self.assertEqual(reached.called, admitted, stderr.getvalue())
+                    self.assertFalse((root / "out").exists())
+
+            for timeout, admitted in ((2401, True), (2400, False), (2399, False)):
+                with self.subTest(soak_timeout=timeout):
+                    protocol, raw = frozen(299, timeout)
+                    limits = Limits(**raw["limits"])
+                    request = RunRequest("soak", limits, config=str(protocol), output=str(root / "soak"),
+                                         memory_budget_bytes=MEMORY, reserve_bytes=raw["reserve_bytes"],
+                                         allow_unqualified=True, soak_duration_s=1800, soak_trial_limit=2)
+                    loaded = mock.Mock(side_effect=RuntimeError("models would load here"))
+                    with mock.patch.object(soak, "load_bundles", loaded):
+                        if admitted:
+                            with self.assertRaisesRegex(RuntimeError, "models would load here"):
+                                soak.soak(request, Budget(limits), lambda _: None)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "600 s allowance"):
+                                soak.soak(request, Budget(limits), lambda _: None)
+                    self.assertEqual(loaded.called, admitted)
+                    self.assertFalse((root / "soak").exists())
+
     def test_real_campaign_exit_requires_every_mandatory_gate_and_keeps_the_evidence(self):
         import io
         from contextlib import redirect_stderr, redirect_stdout
@@ -255,7 +319,7 @@ class FrozenProtocolTests(unittest.TestCase):
             root = Path(tmp)
             frozen = root / "frozen"
             frozen.mkdir()
-            warm = [[f"p{b}-{i}" for i in range(20)] for b in range(5)]
+            warm = [[f"p{b}-{i}" for i in range(60)] for b in range(5)]
             ids = ["w0", "w1", *(x for block in warm for x in block), *(f"c{i}" for i in range(10))]
             source = frozen / "input.json"
             source.write_text(json.dumps([{"id": x, "question": "2+2?"} for x in ids]))
