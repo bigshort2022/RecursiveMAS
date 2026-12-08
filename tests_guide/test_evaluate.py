@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from inference.inference_utils import answer_grading
-from recursive_mlx.results import Receipts, atomic_json, identity
+from recursive_mas.contracts import identity
+from recursive_mlx.results import Receipts, atomic_json
 
 from mas_guide import cli, evaluate, hosts, steps, verify
 from mas_guide import state as st
@@ -65,10 +66,11 @@ class FakeMLX:
     """
 
     def __init__(self, texts, stop_after=None, stdout=None, work=True, raises=None,
-                 grader=GRADER_SHA):
+                 grader=GRADER_SHA, schema=1):
         self.texts = texts  # sample id -> output text
         self.stop_after = stop_after  # samples computed before a simulated TimeoutError
         self.stdout, self.work, self.raises, self.grader = stdout, work, raises, grader
+        self.schema = schema
         self.calls = []
         self.computed = []  # (output dir name, sample id)
 
@@ -114,6 +116,10 @@ class FakeMLX:
             "enable_thinking": False,
             "chat_date": opts.get("--chat-date"),
         }
+        if self.schema == 2:
+            # Schema 2 runs bind no legacy grader file; they are scored by the current evaluator.
+            run_id["schema"] = 2
+            del run_id["runtime"]["source"][evaluate.GRADER_SOURCE]
         output = Path(opts["--output"])
         try:
             receipts = Receipts(output, run_id)
@@ -263,6 +269,41 @@ class EvaluateTestCase(unittest.TestCase):
 
     def verify_error(self, code):
         return self.assertError(code, verify.verify, "baseline", self.root)
+
+
+class SchemaTwoScoringTest(EvaluateTestCase):
+    def test_grader_identity_is_the_documented_digest_of_digests(self):
+        # Oracle computed outside Python with openssl: sha256 of the two fixture files' binary sha256
+        # digests, answer grading first and answer extraction second.
+        with tempfile.TemporaryDirectory() as tmp:
+            grading, extraction = Path(tmp) / "grading.py", Path(tmp) / "answers.py"
+            grading.write_bytes(b"answer grading fixture\n")
+            extraction.write_bytes(b"answer extraction fixture\n")
+            with mock.patch.object(evaluate.answer_grading, "__file__", str(grading)), \
+                    mock.patch.object(evaluate.answers, "__file__", str(extraction)):
+                self.assertEqual(evaluate.grader_sha256(),
+                                 "509a264deb780cf3859ed4bd01aca312589b918ab8a269b2791acc80fd6fb798")
+
+    def evaluator_digest(self):
+        return evaluate.grader_sha256()
+
+    def test_schema_two_runs_are_scored_by_the_current_independent_evaluator(self):
+        self.evaluate(fake=FakeMLX(self.texts, schema=2))
+        math = self.score("math500")
+        # The fixture outputs answer 9, p-q and 14/3 correctly and 6 and Evelyn wrongly.
+        self.assertEqual((math["correct"], math["accuracy"]), (3, "0.6000"))
+        self.assertEqual(math["evaluator_sha256"], self.evaluator_digest())
+        self.assertIn("evaluation_id", math)
+        receipt = verify.verify("baseline", self.root)
+        self.assertEqual(receipt["details"]["sets"]["math500"]["evaluator_sha256"], self.evaluator_digest())
+        with mock.patch.object(evaluate, "legacy_grader_sha256", lambda: "0" * 64):
+            verify.verify("baseline", self.root)
+
+    def test_schema_two_score_is_refused_after_the_evaluator_changes(self):
+        self.evaluate(fake=FakeMLX(self.texts, schema=2))
+        with mock.patch.object(evaluate, "grader_sha256", lambda: "0" * 64):
+            message = self.verify_error("score_mismatch")
+        self.assertIn("evaluator_sha256", message)
 
 
 class PinnedSetTest(unittest.TestCase):
@@ -709,8 +750,18 @@ class VerifyBaselineTest(EvaluateTestCase):
         self.assertIn(evaluate.GRADER_SOURCE, self.verify_error("settings_mismatch"))
 
     def test_grader_changed_since_the_run(self):
-        with mock.patch.object(evaluate, "grader_sha256", lambda: "0" * 64):
+        with mock.patch.object(evaluate, "legacy_grader_sha256", lambda: "0" * 64):
             self.verify_error("runtime_mismatch")
+
+    def test_evaluator_hash_binds_shared_answer_extraction(self):
+        from recursive_mas import answers
+
+        before = evaluate.grader_sha256()
+        edited = self.tmp / "answers.py"
+        edited.write_bytes(Path(answers.__file__).read_bytes() + b"\n# changed extraction\n")
+        with mock.patch.object(answers, "__file__", str(edited)):
+            self.assertNotEqual(evaluate.grader_sha256(), before)
+        self.assertEqual(evaluate.grader_sha256(), before)
 
     def test_sets_run_on_different_bundles(self):
         kept = self.tmp / "ito-run"

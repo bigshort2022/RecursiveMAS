@@ -9,7 +9,7 @@ from datasets import load_dataset
 from torch.utils.data import DataLoader
 from transformers import DataCollatorWithPadding, PreTrainedTokenizerBase
 
-from mas_prompt import (
+from recursive_mas.prompts import (
     build_code_planner_prompt,
     build_code_refiner_prompt,
     build_code_solver_prompt,

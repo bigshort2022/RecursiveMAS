@@ -32,6 +32,14 @@ def sets(results, bundle_id="c" * 64, settings=None, grader="9" * 64, mlx="0.29.
     }}
 
 
+def schema_two(details, evaluator):
+    """Schema 2 rows bind the independent evaluator hash and record no legacy grader source."""
+    for row in details["sets"].values():
+        row["evaluator_sha256"] = evaluator
+        del row["mlx_runtime"]["source"][evaluate.GRADER_SOURCE]
+    return details
+
+
 def with_receipt(state, step_id, details):
     made = receipt(state, step_id)
     made["details"] = details
@@ -76,6 +84,17 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(math["baseline"]["accuracy"], "0.5000")
         self.assertEqual(math["baseline"]["wilson95"], ["0.4038", "0.5962"])
         self.assertEqual((math["baseline"]["n"], math["baseline"]["correct"]), (100, 50))
+
+    def test_schema_two_sides_compare_on_their_evaluator_hash(self):
+        baseline = schema_two(sets({"math500": (50, 100), "ito": (3, 12)}), "7" * 64)
+        same = schema_two(sets({"math500": (60, 100), "ito": (6, 12)}), "7" * 64)
+        out = report.report(state_with(baseline=baseline, evaluation=same))
+        self.assertEqual(out["sets"]["math500"]["difference"], "+0.1000")
+        self.assertEqual(out["sets"]["ito"]["evaluation"]["accuracy"], "0.5000")
+        other = schema_two(sets({"math500": (60, 100), "ito": (6, 12)}), "6" * 64)
+        with self.assertRaises(StateError) as ctx:
+            report.report(state_with(baseline=baseline, evaluation=other))
+        self.assertEqual(ctx.exception.code, "runtime_mismatch")
 
     def test_baseline_and_evaluation(self):
         state = state_with(

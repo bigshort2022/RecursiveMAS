@@ -1,35 +1,53 @@
 """Single-directory, immutable per-sample receipts with process exclusion."""
 
-import hashlib
 import json
+import stat
 import os
 import tempfile
 from pathlib import Path
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+from recursive_mas.contracts import canonical, identity
 
 
-def identity(value):
-    return hashlib.sha256(canonical(value).encode()).hexdigest()
+class StorageUncertain(OSError):
+    """An atomic rename succeeded, but its durability could not be confirmed."""
 
 
-def atomic_json(path, data):
+def private_directory(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("results directory must be owner-controlled and private (0700)")
+
+
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def atomic_json(path, data, *, replace=True):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as stream:
-            stream.write(canonical(data) + "\n")
+        payload = (canonical(data) + "\n").encode()
+        with os.fdopen(fd, "wb") as stream:
+            if stream.write(payload) != len(payload):
+                raise OSError("short receipt write")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
-        directory = os.open(path.parent, os.O_RDONLY)
+        if replace:
+            os.replace(name, path)
+        else:
+            os.link(name, path)
         try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+            sync_directory(path.parent)
+        except OSError as exc:
+            raise StorageUncertain("directory sync failed after atomic publication") from exc
     finally:
         if os.path.exists(name):
             os.unlink(name)
@@ -47,6 +65,9 @@ class Receipts:
         if path.exists():
             if json.loads(path.read_text()) != record:
                 raise ValueError("resume identity mismatch")
+            # A prior rename may have succeeded before sync failed. Confirm
+            # visible valid receipts durably before allowing a resume.
+            sync_directory(self.root)
         else:
             atomic_json(path, record)
 
@@ -94,8 +115,10 @@ class RunLock:
     def __enter__(self):
         import fcntl
 
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.stream = (self.root / ".run.lock").open("a+")
+        private_directory(self.root)
+        fd = os.open(self.root / ".run.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        self.stream = os.fdopen(fd, "a+")
+
         try:
             fcntl.flock(self.stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

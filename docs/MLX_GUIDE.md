@@ -1,4 +1,6 @@
-# MLX inference preview: use cases and runbook
+# Historical MLX inference preview
+
+> This preserves the schema 1 preview runbook and its evidence boundary. For current commands, schema 2 migration, and new experimental capabilities, use [Native MLX release status](MLX_PRODUCTION.md). Do not run the schema 1 examples below against the current release candidate.
 
 Read the [CTO summary](MLX_EXECUTIVE_SUMMARY.md) and [design](specs/mlx-port.md).
 This is **sequential-light, math/choice prompting, batch one, uncached, greedy inference**.
@@ -168,12 +170,15 @@ The Llama-3.x chat template (the critic) inserts today's date into its system pr
 same question gives a different prompt on a different day. `--chat-date "26 Jul 2024"` passes
 that date as the template's `date_string` for every role. Templates that never read
 `date_string`, such as Qwen's, are unaffected. The date is part of the run identity, so
-a run directory resumes only with the same `--chat-date`. Without the flag the template
-uses today's date, as the PyTorch reference does.
+a run directory resumes only with the same `--chat-date`.
+Without the flag the run resolves today's date once at start, as the PyTorch reference's template would, and every prompt in the run uses it.
+The run renders each role's chat template with two different dates before generating.
+If any role's output changes, the resolved date is recorded in the run identity, and resuming on a later day is refused instead of mixing prompts from two dates.
+If no template prints the date, the identity records no date, so the run resumes on any day with byte-identical prompts.
 
 Outputs:
 - `run.json`: source/configuration/dependency/input identity.
-- `sample-*.json`: immutable per-sample receipt with integrity hash and timings. `token_ids` holds the main solver decode only. `text` is the stripped solver output; when that output has no `\boxed{}` answer, the reference answer retry runs and `text` becomes the solver output plus `\nFinal Answer: \boxed{` plus the retry tokens. `answer_retry` records whether a retry ran, and `retry_token_ids` holds its tokens.
+- `sample-*.json`: immutable per-sample receipt with integrity hash and timings. `token_ids` holds the main solver decode only. `text` is the stripped solver output; when that output has no `\boxed{}` answer (math) or option letter (choice), the reference answer retry runs on the style's final decoder and `text` becomes that output plus `\nFinal Answer: \boxed{` (or `\nFinal Choice: \boxed{`) plus at most 16 retry tokens. `answer_retry` records whether a retry ran, and `retry_token_ids` holds its tokens.
 - `summary.json`: completed count and resume count; includes the MLX peak counter when
   this invocation executed models. A receipt-only resume reconstructs this summary without
   loading models and does not invent a peak-memory measurement.
@@ -184,7 +189,7 @@ did not commit a receipt. There is no mid-latent resume. Deadline includes loadi
 remaining work for that invocation; already committed samples survive failures.
 Non-finite decoder/link/logit values fail the sample rather than generating a successful
 answer. A completed receipt survives process death; an uncommitted sample is recomputed.
-SIGKILL around receipt publication and cooperative SIGTERM at a controlled loading boundary
+SIGKILL around receipt publication and SIGTERM to the `run` CLI after a committed sample
 are tested. Physical power-loss durability and interrupted Metal kernels are not certified.
 Do not interpret a memory estimate or allocator setting as OS isolation.
 

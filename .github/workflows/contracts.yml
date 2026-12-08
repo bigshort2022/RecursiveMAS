@@ -1,0 +1,33 @@
+name: RecursiveMAS contracts
+
+on:
+  pull_request:
+    paths:
+      - 'recursive_m*/**'
+      - 'tests_mlx/**'
+      - 'qualification/**'
+      - 'pyproject.toml'
+      - 'requirements*.txt'
+      - '.github/workflows/contracts.yml'
+  push:
+    branches: ['main', 'feat/recursivemas-guided-workflow', 'fm/recursivemas-mlx-production']
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          for suite in contracts semantics identities evaluation math_v2; do
+            python3 -m unittest discover -s tests_mlx -p "test_${suite}.py" -v
+          done

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecursiveMAS paired benchmark protocol v2",
+  "$comment": "recursive_mlx.benchmark.protocol.load_protocol is authoritative and also enforces rules JSON Schema cannot express: integer fields reject integer-valued floats such as 1.0; warm block prompt IDs are distinct across all blocks and total at most 1000; warmups are disjoint from warm prompts; chunk_size is at most limits.max_context; the arms differ on exactly the comparison axis; both arms use the mlx backend except in a pytorch comparison, which needs an uncached, eager, recursive sequential_light torch-cpu or torch-mps baseline and an mlx candidate; a chunk comparison needs an unchunked, unpacked baseline; a kv comparison with a kv4 or kv8 arm needs an ordinary baseline, the packed candidate and an explicit shared chunk size; a compile comparison needs an eager baseline; a solver-only arm is only the candidate of a single_solver comparison of a sequential style; choice_prompt gpqa requires the choice task and a sequential style.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "comparison", "arms", "input", "input_sha256", "chat_date", "task", "synthetic", "seed", "warmups", "warm_blocks", "cold_prompts", "limits", "memory_budget_bytes", "reserve_bytes"],
+  "properties": {
+    "schema": {"const": 2},
+    "comparison": {"enum": ["kv", "compile", "chunk", "single_solver", "affine", "lora", "fused", "pytorch"]},
+    "style": {"enum": ["sequential_light", "sequential_scaled", "mixture", "distillation", "deliberation"]},
+    "arms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "candidate"],
+      "properties": {"baseline": {"$ref": "#/$defs/arm"}, "candidate": {"$ref": "#/$defs/arm"}}
+    },
+    "input": {"type": "string", "minLength": 1},
+    "input_sha256": {"$ref": "#/$defs/digest"},
+    "chat_date": {"type": "string", "pattern": "^(0[1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4}$"},
+    "task": {"enum": ["math", "choice"]},
+    "choice_prompt": {"enum": ["standard", "gpqa"], "default": "standard"},
+    "claim": {"enum": ["speed", "capacity"], "default": "speed"},
+    "synthetic": {"type": "boolean"},
+    "seed": {"type": "integer"},
+    "warmups": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "warm_blocks": {"type": "array", "minItems": 1, "maxItems": 64,
+                    "items": {"type": "array", "minItems": 1, "maxItems": 1000, "uniqueItems": true,
+                              "items": {"$ref": "#/$defs/id"}}},
+    "cold_prompts": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds", "latent_steps", "max_tokens", "max_context", "max_samples", "timeout_s"],
+      "properties": {
+        "rounds": {"type": "integer", "minimum": 1, "maximum": 16},
+        "latent_steps": {"type": "integer", "minimum": 1, "maximum": 256},
+        "max_tokens": {"type": "integer", "minimum": 1, "maximum": 4096},
+        "max_context": {"type": "integer", "minimum": 1, "maximum": 32768},
+        "max_samples": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "timeout_s": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "memory_budget_bytes": {"$ref": "#/$defs/bytes"},
+    "reserve_bytes": {"$ref": "#/$defs/bytes"}
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "bytes": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bundle", "bundle_id", "cache", "compile_selection", "chunk_size", "solver_only"],
+      "properties": {
+        "bundle": {"type": "string", "minLength": 1},
+        "bundle_id": {"$ref": "#/$defs/digest"},
+        "backend": {"enum": ["mlx", "torch-cpu", "torch-mps"], "default": "mlx"},
+        "cache": {"enum": ["uncached", "latent", "decode", "ordinary", "kv4", "kv8"]},
+        "chunk_size": {"type": ["integer", "null"], "minimum": 1},
+        "compile_selection": {"type": "boolean"},
+        "solver_only": {"type": "boolean"}
+      },
+      "if": {"properties": {"cache": {"const": "uncached"}}},
+      "then": {"properties": {"chunk_size": {"type": "null"}}}
+    }
+  }
+}

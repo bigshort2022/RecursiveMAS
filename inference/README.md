@@ -11,7 +11,6 @@ inference/
 ├── hf_resolver.py
 ├── modeling.py                    # RecursiveLink and model adapter modules
 ├── system_loader.py
-├── prompts.py                     # inference prompts by collaboration style
 ├── dataset/                       # local offline eval datasets
 └── inference_utils/
     ├── inference_mas.py           # RecursiveMAS pipeline (sequential) and shared utilities
@@ -23,6 +22,8 @@ inference/
     ├── tavily_search.py           # Tavily search integration
     └── llm_judge.py
 ```
+
+Prompts by collaboration style live in [`recursive_mas/prompts.py`](../recursive_mas/prompts.py), shared with the native MLX runtime.
 
 ## 🗂️ Supported Tasks
 

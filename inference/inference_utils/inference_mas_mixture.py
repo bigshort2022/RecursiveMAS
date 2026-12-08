@@ -2,14 +2,16 @@ import argparse
 import json
 import os
 import random
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
 from tqdm import tqdm
 
+from ..load_from_repo import ResolvedMASPaths, with_checkpoint_paths
+from .inference_mas_results import ReferenceResult, discard_log, reference_result
 from . import inference_mas as base
 from .lcb_utils import clean_raw_output, evaluate_generated_code, extract_python_code, is_code_eval_dataset, is_mbppplus_dataset
-from prompts import (
+from recursive_mas.prompts import (
     HIE_CODE_EXPERT_SLOT,
     HIE_FEEDBACK_SLOT,
     HIE_MATH_EXPERT_SLOT,
@@ -32,7 +34,7 @@ def infer_hie_task(dataset_name: str, is_code_eval: bool) -> str:
     return "math"
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser(*, require_paths: bool = True) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mas_shape", type=str, default="hie", choices=["hie"])
     parser.add_argument("--dataset", type=str, default="openai/gsm8k")
@@ -45,16 +47,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num_recursive_rounds", type=int, default=1)
     parser.add_argument("--batch_size", type=int, default=8)
 
-    parser.add_argument("--agent1_model_name_or_path", type=str, required=True)
-    parser.add_argument("--agent2_model_name_or_path", type=str, required=True)
-    parser.add_argument("--agent3_model_name_or_path", type=str, required=True)
-    parser.add_argument("--agent4_model_name_or_path", type=str, required=True)
+    parser.add_argument("--agent1_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--agent2_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--agent3_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--agent4_model_name_or_path", type=str, required=require_paths)
 
     parser.add_argument("--latent_steps", type=int, default=10)
-    parser.add_argument("--agent1_inner_aligner_path", type=str, required=True)
-    parser.add_argument("--agent2_inner_aligner_path", type=str, required=True)
-    parser.add_argument("--agent3_inner_aligner_path", type=str, required=True)
-    parser.add_argument("--agent4_inner_aligner_path", type=str, required=True)
+    parser.add_argument("--agent1_inner_aligner_path", type=str, required=require_paths)
+    parser.add_argument("--agent2_inner_aligner_path", type=str, required=require_paths)
+    parser.add_argument("--agent3_inner_aligner_path", type=str, required=require_paths)
+    parser.add_argument("--agent4_inner_aligner_path", type=str, required=require_paths)
 
     parser.add_argument("--outer_dir", type=str, default=None)
     parser.add_argument("--outer_1s_path", type=str, default=None)
@@ -101,7 +103,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--enable_thinking", type=int, default=0, choices=[0, 1])
     parser.add_argument("--result_jsonl", type=str, default="")
-    return parser.parse_args()
+    return parser
 
 
 def resolve_hie_outer_paths(
@@ -367,6 +369,8 @@ def run_hie_summarizer_text_stage(
     mas_task: str,
     task_types: Optional[Sequence[str]],
     fn_names: Optional[Sequence[Optional[str]]],
+    *,
+    generation_options: base.GenerationOptions = base.GenerationOptions(),
 ) -> List[str]:
     is_code_eval = mas_task == "code"
     model, tokenizer = base.load_agent_model_and_tokenizer(
@@ -403,6 +407,7 @@ def run_hie_summarizer_text_stage(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
     )
 
     outputs: List[str] = []
@@ -580,11 +585,16 @@ def run_hie_summarizer_feedback_latent_stage(
     return outputs1, outputs2, outputs3
 
 
-def main() -> None:
-    args = parse_args()
-    base._GEN_TOP_K = int(args.top_k) if int(args.top_k) >= 0 else None
-    base._GEN_MIN_P = float(args.min_p) if float(args.min_p) >= 0 else None
-    base._GEN_REPETITION_PENALTY = float(args.repetition_penalty)
+def execute(
+    config: argparse.Namespace,
+    resolved_paths: ResolvedMASPaths | None = None,
+    *,
+    dataset_loader: Callable | None = None,
+    report: Callable = discard_log,
+) -> ReferenceResult:
+    args = with_checkpoint_paths(config, resolved_paths, "mixture")
+    print = report
+    generation_options = base.GenerationOptions.from_config(args)
 
     if args.max_new_tokens <= 0:
         raise ValueError("--max_new_tokens must be positive.")
@@ -619,7 +629,9 @@ def main() -> None:
     )
     outer_types = resolve_hie_outer_types(outer_cfg, args.outer_adapter_type_fallback)
 
-    dataset_name, questions, gold_answers, sample_metadata = base.load_eval_questions_and_answers(
+    dataset_name, questions, gold_answers, sample_metadata = (
+        dataset_loader or base.load_eval_questions_and_answers
+    )(
         dataset=args.dataset,
         dataset_split=args.dataset_split,
         num_samples=args.num_samples,
@@ -742,6 +754,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -790,6 +803,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             max_new_tokens=ans_retry_max_new_tokens,
         )
         if retried > 0:
@@ -819,6 +833,7 @@ def main() -> None:
                 do_sample=args.do_sample,
                 temperature=args.temperature,
                 top_p=args.top_p,
+                generation_options=generation_options,
                 device=device,
                 dtype=model_dtype,
                 trust_remote_code=trust_remote_code,
@@ -839,6 +854,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     max_new_tokens=ans_retry_max_new_tokens,
                 )
             outputs_by_rollout.append(rollout_outputs)
@@ -1106,6 +1122,15 @@ def main() -> None:
             }
             f.write(json.dumps(summary_record, ensure_ascii=False) + "\n")
         print(f"[jsonl] wrote {len(sample_records)} sample records to {result_jsonl_path}")
+    return reference_result(
+        dataset_name, questions, gold_answers, outputs_by_rollout, rollout_seeds,
+        rollout_correct_counts, pass_correct_total, math_grades=rollout_eval_math,
+        code_grades=rollout_eval_code, sample_metadata=sample_metadata,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    execute(build_parser().parse_args(argv), report=print)
 
 
 if __name__ == "__main__":

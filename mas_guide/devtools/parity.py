@@ -13,15 +13,9 @@ Subcommands (`python -m mas_guide.devtools.parity <cmd>`; one JSON object on std
 - `reference --sources <dir> --math500 <test.jsonl> --out <reference.json> [--root <repo>]
   [--dry-run]` (GPU Host, PyTorch Python): validates the four pinned local snapshots
   and the same dataset file before importing the runner. Dry run exits after verification
-  without loading a model or writing artifacts. Otherwise it executes `inference/run.py`
-  with local checkpoint overrides and records
-  the solver's raw final output per problem. Needed because `run.py` forwards
-  `--result_jsonl` only for the deliberation family (sequential runs write nothing), and
-  the `result_jsonl` record has only the runner's own extracted answer, not the raw text.
-  The tool appends `--result_jsonl` to the sequential CLI and wraps the runner's
-  `compare_answers`, which `inference_mas.main` calls once per problem, in order, with
-  (gold, raw solver output); each recorded call is checked against the matching
-  `result_jsonl` record before anything is written.
+  without loading a model or writing artifacts. Otherwise it calls the reference API
+  with those local inputs and records each solver's raw final output. The returned
+  sample IDs, order, questions and gold answers must match the pinned dataset rows.
 - `compare --reference <reference.json> --mlx <receipts dir> --math500 <test.jsonl>
   --out <evidence.json> [--reference-env JSON]` (Inference Host): extracts both backends'
   answers with the same extractor (`answer_grading.extract_pred_answer`, as the math500
@@ -53,6 +47,7 @@ for MLX each sample's start
 
 import hashlib
 import importlib.metadata
+from importlib import import_module
 import importlib.util
 import json
 import math
@@ -60,11 +55,14 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+from uuid import uuid4
 
 from inference.inference_utils import answer_grading
-from recursive_mlx.results import identity
+from recursive_mas.contracts import identity
 
 from .. import hfmeta
 from ..errors import StateError
@@ -91,8 +89,8 @@ MLX_DIR = "mlx"
 REFERENCE_OUT = f"guide_runs/parity/{REFERENCE_FILE}"
 REFERENCE_SOURCES_DIR = "guide_runs/parity/reference-sources"
 REFERENCE_MATH500 = "guide_runs/parity/math500/test.jsonl"
-# inference/run.py arguments; run.py applies the release settings for the rest (3 rounds,
-# latent length 32, seed 42, 1000 new tokens, --ans answer retry). Batch size 1 matches MLX.
+# Canonical legacy arguments retained in schema 1; the direct call also makes the
+# equivalent 16-token answer-retry policy explicit. Batch size 1 matches MLX.
 REFERENCE_ARGS = (
     "--style", VARIANT, "--dataset", DATASET, "--do_sample", "0",
     "--num_samples", str(N), "--batch_size", "1",
@@ -281,151 +279,129 @@ def _checkpoint_overrides(sources):
     return overrides
 
 
+def _check_shared_contracts(run_py):
+    """The reference imports recursive_mas by absolute name, so --root must match the installed copy."""
+    import recursive_mas
+
+    def sources(directory):
+        return {path.relative_to(directory).as_posix(): path.read_bytes()
+                for path in sorted(directory.glob("*.py"))}
+
+    installed = Path(recursive_mas.__file__).resolve().parent
+    checkout = run_py.parent.parent / "recursive_mas"
+    if not checkout.is_dir() or sources(checkout) != sources(installed):
+        raise StateError("reference_mismatch", (
+            f"{checkout} differs from the imported {installed}; run the reference from the --root checkout"
+        ))
+
+
+@contextmanager
+def _reference_runner(run_py):
+    from inference import run
+
+    if Path(run.__file__).resolve() == run_py:
+        yield run
+        return
+    # --root can point at a different checkout. Scope its backend imports to that
+    # checkout without replacing the installed inference package or updating sys.path.
+    name = f"_parity_reference_{uuid4().hex}"
+    package_dir = run_py.parent
+    spec = importlib.util.spec_from_file_location(
+        name, package_dir / "__init__.py", submodule_search_locations=[str(package_dir)],
+    )
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[name] = package
+    try:
+        spec.loader.exec_module(package)
+        yield import_module(f"{name}.run")
+    finally:
+        for loaded in tuple(sys.modules):
+            if loaded == name or loaded.startswith(f"{name}."):
+                del sys.modules[loaded]
+
+
 def reference(out, root, *, sources, math500, dry_run=False):
     """Run the reference using local, verified checkpoint and evaluation inputs."""
     out = Path(out)
     refuse_existing(out)
-    root = Path(root).resolve()
-    run_py = root / "inference" / "run.py"
+    run_py = Path(root).resolve() / "inference" / "run.py"
     if not run_py.is_file():
         raise StateError("not_a_repo", f"{run_py} does not exist; pass --root <repo>")
+    _check_shared_contracts(run_py)
     log_path = out.with_suffix(".log")
     refuse_existing(log_path)
     rows = load_math500(math500)
-    actual_argv = ["inference/run.py", *REFERENCE_ARGS, *_checkpoint_overrides(sources)]
+    actual_argv = ["inference/run.py", *REFERENCE_ARGS, "--ans", "1", "--ans_max_new_tokens", "16",
+                   *_checkpoint_overrides(sources)]
     inputs = _reference_inputs()
     if dry_run:
         return {"status": "planned", "argv": actual_argv, "inputs": inputs,
                 "input_id": identity(parity_input(rows)), "n": len(rows)}
+
+    def load_pinned_questions(*, dataset, dataset_split, num_samples, shuffle, return_metadata, **_):
+        if (dataset, dataset_split, num_samples, shuffle, return_metadata) != (DATASET, "test", N, False, True):
+            raise StateError("reference_mismatch", "unexpected reference dataset settings")
+        return (MATH500["repo"], [row["question"] for row in rows], [row["answer"] for row in rows],
+                [{"sample_id": row["id"]} for row in rows])
+
     out.parent.mkdir(parents=True, exist_ok=True)
-    inference_dir = str(root / "inference")
-    calls = []
-    old_argv, old_path = sys.argv, list(sys.path)
-    transcripts, restore = [], []
-    with tempfile.TemporaryDirectory(prefix="parity-reference-") as tmp, stderr_stdout():
-        result_jsonl = Path(tmp) / "result.jsonl"
+    fd, pending_log = tempfile.mkstemp(prefix=".pending-", suffix=".log", dir=out.parent)
+    try:
         try:
-            sys.path.insert(0, inference_dir)
-            sys.argv = actual_argv.copy()
-            spec = importlib.util.spec_from_file_location("_parity_reference_run", run_py)
-            runner = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(runner)
-            inference_mas = runner.inference_mas
-            original_compare = inference_mas.compare_answers
-            original_run_module = runner.run_module
-            original_load = inference_mas.load_eval_questions_and_answers
-
-            def load_pinned_questions(*, dataset, dataset_split, num_samples, shuffle,
-                                      return_metadata, **_):
-                if (dataset, dataset_split, num_samples, shuffle, return_metadata) != (
-                    DATASET, "test", N, False, True
-                ):
-                    raise StateError("reference_mismatch", "unexpected reference dataset settings")
-                return (MATH500["repo"], [row["question"] for row in rows],
-                        [row["answer"] for row in rows], None)
-
-            def recording_compare(gold_text, pred_text, *args, **kwargs):
-                result = original_compare(gold_text, pred_text, *args, **kwargs)
-                calls.append((gold_text, pred_text, result))
-                return result
-
-            def run_module_with_results(module, cli):
-                result = original_run_module(module, [*cli, "--result_jsonl", str(result_jsonl)])
-                transcripts.append(result[2])
-                return result
-
-            restore += [(inference_mas, "compare_answers", original_compare),
-                        (inference_mas, "load_eval_questions_and_answers", original_load),
-                        (runner, "run_module", original_run_module)]
-            inference_mas.compare_answers = recording_compare
-            inference_mas.load_eval_questions_and_answers = load_pinned_questions
-            runner.run_module = run_module_with_results
-            started_at = _local_now()
-            code = runner.main()
-            ended_at = _local_now()
-            if code not in (0, None):
-                raise StateError("reference_failed", f"inference/run.py exited with {code}")
-            records = _result_records(result_jsonl)
+            with (os.fdopen(fd, "w", encoding="utf-8") as stream, stderr_stdout(),
+                  _reference_runner(run_py) as runner):
+                config = runner.parse_args(actual_argv[1:])
+                started_at = _local_now()
+                result = runner.execute(
+                    config, dataset_loader=load_pinned_questions, allow_download=False,
+                    report=partial(print, file=stream),
+                )
+                ended_at = _local_now()
         except StateError:
             raise
         except (Exception, SystemExit) as exc:
             raise StateError("reference_failed", f"{type(exc).__name__}: {exc}") from None
-        finally:
-            for owner, name, original in reversed(restore):
-                setattr(owner, name, original)
-            sys.argv = old_argv
-            sys.path[:] = old_path
-    samples = _join_calls(records, calls)
-    _check_reference_rows(samples, rows)
-    doc = {
-        "schema": SCHEMA,
-        "kind": REFERENCE_KIND,
-        "argv": ["inference/run.py", *REFERENCE_ARGS],
-        "started_at": started_at,
-        "ended_at": ended_at,
-        "env": _reference_env(),
-        "inputs": inputs,
-        "samples": samples,
-    }
-    # The transcript gets its final name only together with the output, so a failed run
-    # leaves nothing that blocks its retry.
-    fd, pending_log = tempfile.mkstemp(prefix=".pending-", suffix=".log", dir=out.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write("".join(transcripts))
+        if (result.dataset_name != MATH500["repo"] or result.num_samples != N
+                or result.metric_name != "accuracy" or len(result.samples) != N):
+            raise StateError("reference_mismatch", "expected one accuracy result for the pinned dataset")
+        samples = []
+        for index, (sample, row) in enumerate(zip(result.samples, rows, strict=True)):
+            if not (
+                sample.sample_id == row["id"] and sample.sample_idx == index
+                and sample.rollout_idx == 0 and sample.sample_seed == config.seed
+                and sample.question == row["question"] and sample.gold_answer_raw == row["answer"]
+                and isinstance(sample.raw_output, str)
+            ):
+                raise StateError("reference_mismatch", f"reference result {index} does not match pinned row {row['id']}")
+            samples.append({
+                "sample_idx": sample.sample_idx,
+                "question": sample.question,
+                "gold_answer_raw": sample.gold_answer_raw,
+                "raw_output": sample.raw_output,
+                "pred_answer_parsed": sample.pred_answer_parsed,
+                "correct": sample.correct,
+            })
+        correct = sum(s["correct"] for s in samples)
+        if correct != result.num_correct:
+            raise StateError("reference_mismatch", "reference accuracy does not match its sample rows")
+        doc = {
+            "schema": SCHEMA,
+            "kind": REFERENCE_KIND,
+            "argv": ["inference/run.py", *REFERENCE_ARGS],
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "env": _reference_env(),
+            "inputs": inputs,
+            "samples": samples,
+        }
+        # Do not publish a transcript for a failed run; its final path would block retry.
         write_new_json(out, doc)
         os.replace(pending_log, log_path)
     finally:
         if os.path.exists(pending_log):
             os.unlink(pending_log)
-    correct = sum(s["correct"] for s in samples)
     return {"out": str(out), "log": str(log_path), "n": len(samples),
             "reference_accuracy": correct / len(samples)}
-
-
-def _result_records(path):
-    if not path.is_file():
-        raise StateError("reference_failed", "the reference runner wrote no result_jsonl")
-    records = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            record = json.loads(line)
-            if record.get("type") != "summary":
-                records.append(record)
-    return records
-
-
-def _join_calls(records, calls):
-    """Pair each result_jsonl record with the compare_answers call that produced it."""
-    if len(records) != N or len(calls) != N:
-        raise StateError(
-            "reference_mismatch",
-            f"expected {N} problems; result_jsonl has {len(records)}, compare_answers ran "
-            f"{len(calls)} times",
-        )
-    samples = []
-    for i, (record, (gold, raw, result)) in enumerate(zip(records, calls)):
-        if (
-            record.get("sample_idx") != i
-            or record.get("gold_answer_raw") != gold
-            or record.get("pred_answer_parsed") != result[1]
-            or record.get("correct") != bool(result[2])
-            or not isinstance(raw, str)
-            or not isinstance(record.get("question"), str)
-        ):
-            raise StateError(
-                "reference_mismatch",
-                f"result_jsonl record {i} does not match the recorded compare_answers call",
-            )
-        samples.append({
-            "sample_idx": i,
-            "question": record["question"],
-            "gold_answer_raw": gold,
-            "raw_output": raw,
-            "pred_answer_parsed": result[1],
-            "correct": bool(result[2]),
-        })
-    return samples
 
 
 def _reference_env():
