@@ -20,6 +20,7 @@
     "chat_date": {"type": "string", "pattern": "^(0[1-9]|[12][0-9]|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4}$"},
     "task": {"enum": ["math", "choice"]},
     "choice_prompt": {"enum": ["standard", "gpqa"], "default": "standard"},
+    "claim": {"enum": ["speed", "capacity"], "default": "speed"},
     "synthetic": {"type": "boolean"},
     "seed": {"type": "integer"},
     "warmups": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},

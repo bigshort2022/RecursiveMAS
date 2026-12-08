@@ -110,15 +110,44 @@ def _interval(text):
     if (left[0] == 'infinity' and (left[1] != -1 or lower_closed)
             or right[0] == 'infinity' and (right[1] != 1 or upper_closed)):
         raise _ParseFailure('malformed')
-    try:
-        lo, hi = _bound_order(left), _bound_order(right)
-    except _ParseFailure:
-        # Exact symbolic endpoints may be compared structurally, never sorted by an approximation.
-        pass
+    if left[0] == 'scalar' and right[0] == 'scalar':
+        order = _sign(sym.add(dict(right[1]), dict(left[1]), -1))
     else:
-        if lo > hi or lo == hi and not (lower_closed and upper_closed):
-            raise _ParseFailure('malformed')
+        order = 1
+    if order < 0 or order == 0 and not (lower_closed and upper_closed):
+        raise _ParseFailure('malformed')
     return left, right, lower_closed, upper_closed
+
+
+_PI = (Fraction(314159265358979, 10**14), Fraction(314159265358980, 10**14))
+
+
+def _sign(poly):
+    """Exact sign when every term shares one sign or the value is a + b*r for one square root or pi r."""
+    constant = poly.get((), Fraction(0))
+    rest = {term: coef for term, coef in poly.items() if term}
+    if all(symbol.startswith('#') or symbol == r'\pi' for term in rest for symbol, _ in term):
+        signs = {coef > 0 for coef in rest.values()} | ({constant > 0} if constant else set())
+        if len(signs) == 1:
+            return 1 if signs.pop() else -1
+        if not signs:
+            return 0
+    if len(rest) != 1:
+        raise _ParseFailure('unsupported')
+    (term, coef), = rest.items()
+    if len(term) != 1 or term[0][1] != 1:
+        raise _ParseFailure('unsupported')
+    symbol = term[0][0]
+    if symbol.startswith('#'):
+        if constant == 0 or (constant > 0) == (coef > 0):
+            return 1 if coef > 0 else -1
+        larger = coef * coef * int(symbol[1:]) - constant * constant
+        return (larger > 0) - (larger < 0) if coef > 0 else (larger < 0) - (larger > 0)
+    if symbol == r'\pi':
+        signs = {(value > 0) - (value < 0) for value in (constant + coef * bound for bound in _PI)}
+        if len(signs) == 1 and 0 not in signs:
+            return signs.pop()
+    raise _ParseFailure('unsupported')
 
 
 def _intervals(pieces):

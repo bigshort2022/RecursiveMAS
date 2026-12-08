@@ -133,8 +133,8 @@ def parser():
     run.add_argument(
         "--chat-date",
         type=chat_date,
-        help='date_string for every chat template, e.g. "26 Jul 2024"; without it Llama-3.x '
-        "templates insert today's date.",
+        help='date_string for every chat template, e.g. "26 Jul 2024"; without it today\'s date is '
+        "resolved once at run start and recorded in the run identity.",
     )
     run.add_argument("--dry-run", action="store_true")
     run.add_argument(

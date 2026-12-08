@@ -244,7 +244,7 @@ class FrozenProtocolTests(unittest.TestCase):
 
     def test_real_campaign_exit_requires_every_mandatory_gate_and_keeps_the_evidence(self):
         import io
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stderr, redirect_stdout
         from types import SimpleNamespace
         from unittest import mock
 
@@ -263,23 +263,48 @@ class FrozenProtocolTests(unittest.TestCase):
             gold.write_text(json.dumps({x: "4" for block in warm for x in block}))
             arm = {"bundle": "float.json", "bundle_id": "a" * 64, "cache": "ordinary",
                    "compile_selection": False, "chunk_size": None, "solver_only": False}
-            protocol = frozen / "protocol.json"
-            _protocol(source, protocol, comparison="affine", synthetic=False, warmups=["w0", "w1"],
-                      warm_blocks=warm, cold_prompts=[f"c{i}" for i in range(10)],
-                      limits={"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
-                              "max_samples": 1000, "timeout_s": 4000},
-                      arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}})
-            plan = root / "plan.json"
-            freeze_evaluation(protocol, gold, plan, policy="strict-exact-v1")
+
+            def freeze(claim):
+                protocol = frozen / f"protocol-{claim}.json"
+                _protocol(source, protocol, comparison="affine", synthetic=False, warmups=["w0", "w1"],
+                          warm_blocks=warm, cold_prompts=[f"c{i}" for i in range(10)],
+                          limits={"rounds": 2, "latent_steps": 2, "max_tokens": 2, "max_context": 256,
+                                  "max_samples": 1000, "timeout_s": 4000},
+                          arms={"baseline": arm, "candidate": {**arm, "bundle": "b.json", "bundle_id": "b" * 64}},
+                          **({} if claim is None else {"claim": claim}))
+                plan = root / f"plan-{claim}.json"
+                freeze_evaluation(protocol, gold, plan, policy="strict-exact-v1")
+                return protocol, plan
+
+            plans = {claim: freeze(claim) for claim in (None, "speed", "capacity")}
+            self.assertEqual(load_protocol(plans[None][0]).claim, "speed")
+            self.assertNotEqual(load_protocol(plans[None][0]).id, load_protocol(plans["speed"][0]).id)
+            faster = {"median_speedup": 1.5, "median_speedup_lower95": 1.3, "p95_ratio": 0.8, "p95_ratio_upper95": 0.9}
+            # A correct candidate that is 25% slower: its ratios are below 1 and its p95 ratio above 1.
+            slower = {"median_speedup": 0.8, "median_speedup_lower95": 0.75, "p95_ratio": 1.25, "p95_ratio_upper95": 1.3}
+            unmeasured = dict.fromkeys(slower)
+            ok = {"quality": "pass", "parity": [], "soak": "completed_duration"}
             cases = (
-                ({"quality": "pass", "timing": "pass", "parity": [], "soak": "completed_duration"}, 0),
-                ({"quality": "inconclusive", "timing": "inconclusive", "parity": [], "soak": "completed_duration"}, 1),
-                ({"quality": "pass", "timing": "fail", "parity": [], "soak": "completed_duration"}, 1),
-                ({"quality": "pass", "timing": "pass", "parity": ["p0-0"], "soak": "completed_duration"}, 1),
-                ({"quality": "pass", "timing": "pass", "parity": [], "soak": "trial_cap_inconclusive"}, 1),
+                (None, {**ok, "timing": "pass", **faster}, 0, "pass"),
+                ("speed", {**ok, "timing": "pass", **faster}, 0, "pass"),
+                (None, {**ok, "quality": "inconclusive", "timing": "inconclusive", **faster}, 1, "inconclusive"),
+                (None, {**ok, "timing": "fail", **slower}, 1, "fail"),
+                ("speed", {**ok, "timing": "fail", **slower}, 1, "fail"),
+                ("speed", {**ok, "timing": "inconclusive", **faster}, 1, "inconclusive"),
+                (None, {**ok, "timing": "pass", "parity": ["p0-0"], **faster}, 1, "pass"),
+                (None, {**ok, "timing": "pass", "soak": "inconclusive_trial_limit", **faster}, 1, "pass"),
+                ("capacity", {**ok, "timing": "fail", **slower}, 0, "disclosed"),
+                ("capacity", {**ok, "timing": "inconclusive", **slower}, 0, "disclosed"),
+                ("capacity", {**ok, "timing": "pass", **faster}, 0, "disclosed"),
+                ("capacity", {**ok, "timing": "inconclusive", **unmeasured}, 1, "not_measured"),
+                ("capacity", {**ok, "quality": "inconclusive", "timing": "fail", **slower}, 1, "disclosed"),
+                ("capacity", {**ok, "quality": "fail", "timing": "fail", **slower}, 1, "disclosed"),
+                ("capacity", {**ok, "timing": "fail", "parity": ["p0-0"], **slower}, 1, "disclosed"),
+                ("capacity", {**ok, "timing": "fail", "soak": "inconclusive_trial_limit", **slower}, 1, "disclosed"),
             )
-            for index, (outcome, code) in enumerate(cases):
-                with self.subTest(outcome=outcome):
+            for index, (claim, outcome, code, timing_gate) in enumerate(cases):
+                with self.subTest(claim=claim, outcome=outcome):
+                    protocol, plan = plans[claim]
                     output = root / f"campaign-{index}"
 
                     def child(argv, **_):
@@ -289,7 +314,8 @@ class FrozenProtocolTests(unittest.TestCase):
                         if step == "qualify":
                             score = Path(argv[argv.index("--output") + 1])
                             score.write_text(json.dumps({
-                                "quality": {"status": outcome["quality"]}, "timing": {"status": outcome["timing"]},
+                                "quality": {"status": outcome["quality"]},
+                                "timing": {"status": outcome["timing"], **{key: outcome[key] for key in slower}},
                                 "parity_failures": outcome["parity"], "observations": {"cold_parity_failures": []}}))
                             return SimpleNamespace(returncode=0, stdout=json.dumps({"output": str(score)}))
                         return SimpleNamespace(returncode=0, stdout="{}")
@@ -304,9 +330,33 @@ class FrozenProtocolTests(unittest.TestCase):
                     self.assertEqual(summary["qualification"],
                                      "requires_independent_gates" if code == 0 else "required_gates_not_passed")
                     self.assertEqual(summary["gates"]["quality"], outcome["quality"])
-                    self.assertEqual(summary["gates"]["timing"], outcome["timing"])
+                    self.assertEqual(summary["gates"]["timing"], timing_gate)
                     self.assertEqual(summary["gates"]["parity"], "fail" if outcome["parity"] else "pass")
+                    self.assertEqual(summary["gates"]["soak"],
+                                     "pass" if outcome["soak"] == "completed_duration" else outcome["soak"])
+                    latency = summary["latency"]
+                    self.assertEqual(latency["claim"], claim or "speed")
+                    self.assertEqual(latency["timing_status"], outcome["timing"])
+                    self.assertEqual({key: latency[key] for key in slower}, {key: outcome[key] for key in slower})
+                    if claim == "capacity":
+                        self.assertIn("must not be reported as faster", latency["label"])
                     self.assertTrue((output / "evaluation.json").is_file())
+
+            # Switching the claim of a frozen protocol changes its identity, so its frozen plan no longer binds it.
+            speed_protocol, speed_plan = plans["speed"]
+            row = json.loads(speed_protocol.read_text())
+            speed_protocol.write_text(json.dumps({**row, "claim": "capacity"}))
+            output = root / "campaign-switched"
+            with mock.patch.object(campaign.subprocess, "run", side_effect=AssertionError("ran a step")), \
+                    redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as refused:
+                campaign.main(["--protocol", str(speed_protocol), "--gold", str(gold),
+                               "--evaluation-plan", str(speed_plan), "--output", str(output), "--trial-limit", "10"])
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("protocol", stderr.getvalue())
+            self.assertFalse(output.exists())
+            speed_protocol.write_text(json.dumps({**row, "claim": "latency"}))
+            with self.assertRaisesRegex(ValueError, "claim must be speed or capacity"):
+                load_protocol(speed_protocol)
 
     def test_published_schema_bounds_match_the_loader(self):
         schema = json.loads((Path(__file__).parents[1] / "qualification" / "protocol-v2.schema.json").read_text())

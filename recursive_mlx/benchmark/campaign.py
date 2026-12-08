@@ -12,6 +12,12 @@ from .evaluate import evaluation_inputs
 from .protocol import load_protocol
 
 
+_LATENCY = ('median_speedup', 'median_speedup_lower95', 'p95_ratio', 'p95_ratio_upper95')
+_SPEED_LABEL = 'speed claim: qualifies only with a passing paired latency gate'
+_CAPACITY_LABEL = ('capacity/correctness profile with no speed claim: these measured ratios disclose its '
+                   'latency tradeoff and must not be reported as faster')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol', required=True, type=Path)
@@ -77,15 +83,25 @@ def main(argv=None):
                      '--output', destination / 'evaluation.json', *scoring)
     report = json.loads((destination / 'evaluation.json').read_text())
     parity = not report['parity_failures'] and not report.get('observations', {}).get('cold_parity_failures')
-    gates = {'quality': report['quality']['status'], 'timing': report['timing']['status'],
+    timing = report['timing']
+    latency = {key: timing.get(key) for key in _LATENCY}
+    if protocol.claim == 'speed':
+        timing_gate = timing['status']
+    else:
+        timing_gate = 'disclosed' if None not in latency.values() else 'not_measured'
+    gates = {'quality': report['quality']['status'], 'timing': timing_gate,
              'parity': 'pass' if parity else 'fail',
              'soak': 'pass' if reliability['status'] == 'completed_duration' else reliability['status']}
-    required = all(status == 'pass' for status in gates.values())
+    required = all(status == ('disclosed' if name == 'timing' and protocol.claim == 'capacity' else 'pass')
+                   for name, status in gates.items())
     if args.fixture:
         verdict = 'synthetic_only'
     else:
         verdict = 'requires_independent_gates' if required else 'required_gates_not_passed'
-    print(json.dumps({'evaluation': evaluation, 'soak': reliability, 'gates': gates, 'qualification': verdict}))
+    disclosure = {'claim': protocol.claim, 'timing_status': timing['status'], **latency,
+                  'label': _SPEED_LABEL if protocol.claim == 'speed' else _CAPACITY_LABEL}
+    print(json.dumps({'evaluation': evaluation, 'soak': reliability, 'gates': gates, 'latency': disclosure,
+                      'qualification': verdict}))
     return int(not args.fixture and not required)
 
 

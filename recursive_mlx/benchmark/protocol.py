@@ -79,6 +79,7 @@ class Protocol:
     reserve_bytes: int
     style: str = "sequential_light"
     choice_prompt: str = "standard"
+    claim: str = "speed"
 
     @property
     def bundle(self):
@@ -207,8 +208,12 @@ def load_protocol(path):
         raise ValueError("invalid frozen benchmark protocol fields")
     schema = raw["schema"]
     extra = {"bundle", "bundle_id", "policies"} if schema == 1 else {"comparison", "arms"}
-    if not _COMMON_FIELDS | extra <= raw.keys() <= _COMMON_FIELDS | extra | ({"style", "choice_prompt"} if schema == 2 else set()):
+    if not _COMMON_FIELDS | extra <= raw.keys() <= _COMMON_FIELDS | extra | (
+            {"style", "choice_prompt", "claim"} if schema == 2 else set()):
         raise ValueError("invalid frozen benchmark protocol fields")
+    claim = raw.get("claim", "speed")
+    if claim not in ("speed", "capacity"):
+        raise ValueError("protocol claim must be speed or capacity")
     style = raw.get("style", "sequential_light")
     choice_prompt = raw.get("choice_prompt", "standard")
     if choice_prompt not in ("standard", "gpqa") or (choice_prompt != "standard" and (
@@ -262,7 +267,7 @@ def load_protocol(path):
         identity(raw), schema, raw.get("comparison", "kv"), source, raw["input_sha256"], chat_date(raw["chat_date"]),
         raw["task"], raw["synthetic"], raw["seed"], tuple(warmups), tuple(map(tuple, blocks)), tuple(cold),
         MappingProxyType(arms),
-        limits, raw["memory_budget_bytes"], raw["reserve_bytes"], style, choice_prompt,
+        limits, raw["memory_budget_bytes"], raw["reserve_bytes"], style, choice_prompt, claim,
     )
 
 

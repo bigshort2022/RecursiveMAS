@@ -83,7 +83,7 @@ def _replay(
         assistant += chunk.text
         match = _TOOL.search(assistant, cursor)
         if match is None:
-            if chunk.stopped_on_tool or _UNCLOSED_TOOL.search(assistant, cursor):
+            if chunk.stopped_on_tool and not chunk.finished or _UNCLOSED_TOOL.search(assistant, cursor):
                 continue
             break
 

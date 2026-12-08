@@ -45,6 +45,7 @@ class Decoded:
     token_ids: tuple[int, ...]
     text: str
     stopped_on_tool: bool = False  # decode-chunk stop, not evidence that a request was parsed
+    finished: bool = False  # the chunk holds a tokenizer or generation_config EOS id
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,7 @@ def native_numerics(
         if observe is not None:
             observe(stage, {**counts, "elapsed_s": monotonic() - started, "output_tokens": len(tokens)})
         text = model.tokenizer.decode(tokens, skip_special_tokens=True)
-        return Decoded(tuple(tokens), text, stopped_on_tool)
+        finish = {eos, *(getattr(model.tokenizer, "eos_token_ids", None) or ())}
+        return Decoded(tuple(tokens), text, stopped_on_tool, not finish.isdisjoint(tokens))
 
     return StyleNumerics(embed, latent, map_latent, decode)

@@ -70,6 +70,11 @@ def _kill_group(process):
     return process.wait()
 
 
+def _completed(terminal, buffer, exit_code):
+    return (not buffer and exit_code == 0 and terminal is not None and terminal.get("status") == "ok"
+            and isinstance(terminal.get("result"), dict))
+
+
 def _exchange(process, channel, events, deadline, cancellation, grace):
     buffer = bytearray()
     terminal = stopped = None
@@ -88,7 +93,8 @@ def _exchange(process, channel, events, deadline, cancellation, grace):
             if now >= stop_by:
                 return stopped or "deadline", _kill_group(process), None
             exit_code = process.poll()
-            if exit_code is not None and time.monotonic() >= stop_by:
+            if (exit_code is not None and time.monotonic() >= stop_by
+                    and not _completed(terminal, buffer, exit_code)):
                 return stopped or "deadline", _kill_group(process), None
         ready = channel_open and select.select(
             [channel], [], [], 0 if exit_code is not None else min(0.025, stop_by - now)
@@ -116,9 +122,7 @@ def _exchange(process, channel, events, deadline, cancellation, grace):
                     raise ValueError("oversized worker IPC frame")
                 continue
         if exit_code is not None and not ready:
-            completed = (not buffer and exit_code == 0 and terminal is not None and terminal.get("status") == "ok"
-                         and isinstance(terminal.get("result"), dict))
-            if stopped and not completed:
+            if stopped and not _completed(terminal, buffer, exit_code):
                 return stopped, exit_code, None
             if (buffer or terminal is None or (terminal.get("status") == "ok") != (exit_code == 0)
                     or (terminal.get("status") == "ok" and not isinstance(terminal.get("result"), dict))):

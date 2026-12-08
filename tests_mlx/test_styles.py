@@ -445,6 +445,64 @@ class NativeStyleTests(unittest.TestCase):
                     self.assertEqual(result, Decoded((9, 0), tool_prefix))
                     self.assertEqual(consumed, [5])
 
+    def test_tool_tag_stop_holding_a_generation_config_eos_ends_the_replay_like_the_reference(self):
+        """Oracle: inference_mas_deliberation.py:487-499 collects tokenizer and generation_config EOS ids, :565 marks
+        a chunk finished when any of them was generated, and :1020 ends the sample on a finished chunk that held no
+        tool call and no unclosed tag, even though generation itself only stopped at the closing tag."""
+        import mlx.core as mx
+
+        from recursive_mlx.styles import Decoded, native_numerics
+        from recursive_mlx.styles.deliberation import run_deliberation
+
+        pieces = {1: "a ", 3: "</search>", 4: " b"}
+        special = {0, 2}
+
+        class Tokenizer:
+            eos_token_id = 0
+
+            def __init__(self, eos_token_ids):
+                if eos_token_ids is not None:
+                    self.eos_token_ids = eos_token_ids
+
+            def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, enable_thinking):
+                return [6, 6] if tokenize else "<" + messages[1]["content"] + ">"
+
+            def encode(self, text, *, add_special_tokens):
+                return [6 if text.startswith("<") else 5]
+
+            def decode(self, tokens, *, skip_special_tokens):
+                return "".join(pieces.get(t, "") for t in tokens if not (skip_special_tokens and t in special))
+
+        class Model:
+            width = 1
+
+            def __init__(self, eos_token_ids, script):
+                self.tokenizer, self.script = Tokenizer(eos_token_ids), list(script)
+
+            def embed(self, token_ids):
+                return mx.array(token_ids, dtype=mx.float32)[None, :, None]
+
+            def hidden(self, embeds):
+                return embeds
+
+            def logits(self, hidden):
+                return mx.where(mx.arange(7) == self.script.pop(0), 1.0, 0.0)[None, None]
+
+        # Prompt of four positions; the closing tag lands at index 5, inside the stopping window.
+        script = (1, 1, 1, 1, 2, 3, 4, 0)
+        cases = (({0, 2}, Decoded((1, 1, 1, 1, 2, 3), "a a a a </search>")),
+                 ({0}, Decoded((1, 1, 1, 1, 2, 3, 4, 0), "a a a a </search> b")),
+                 (None, Decoded((1, 1, 1, 1, 2, 3, 4, 0), "a a a a </search> b")))
+        for eos_token_ids, expected in cases:
+            with self.subTest(eos_token_ids=eos_token_ids), mx.stream(mx.cpu):
+                model = Model(eos_token_ids, script)
+                native = native_numerics({"reflector": model, "toolcaller": model}, {}, {})
+                numerical = replace(native, latent=lambda stage, embeds, budget: mx.ones((1, 2, 1)),
+                                    map_latent=lambda stage, edge, own: own)
+                result = run_deliberation("Question", budget(rounds=1, max_tokens=12), numerics=numerical,
+                                          frozen_results=())
+                self.assertEqual(result, expected)
+
     # Observed with the pinned reference (requirements-mlx-parity.lock.txt: torch 2.14.0, transformers 5.16.1)
     # by driving inference_mas_deliberation.generate_batch_from_embeds with these scripted greedy tokens:
     # (prompt positions, scripted tokens, chunk budget, charged tokens, stopped for a tool tag).

@@ -169,6 +169,27 @@ class ScopedMathTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertNotEqual(score_math_v2(answer, '(1, 2)', answer_kind=INTERVAL).prediction_status, 'ok')
 
+    def test_irrational_interval_endpoints_are_ordered_exactly_or_left_unsupported(self):
+        # Hand-checked orders: sqrt2 < 2 since 2 < 4; 1+sqrt2 > 2 since sqrt2 > 1; 3-sqrt5 > 0 since 9 > 5;
+        # 1 - sqrt2 < 0; sqrt3 + sqrt2 and 1 + sqrt2 + pi are sums of positive terms;
+        # pi lies in (3.14159265358979, 3.14159265358980), so pi/4 < 1 and 3 < pi < 22/7.
+        for interval in (r'(\sqrt2, 2)', r'[2, 1+\sqrt2]', r'(0, 3-\sqrt5)', r'(1-\sqrt2, 0)', r'(-\sqrt3, \sqrt3)',
+                         r'[\pi/4, 1]', r'(3, \pi)', r'(\pi, \frac{22}{7})', r'(-\infty, \sqrt2]', r'[\sqrt2, \sqrt2]',
+                         r'(-\sqrt2, \sqrt3)', r'(-\pi, 1+\sqrt2)'):
+            with self.subTest(interval=interval):
+                score = score_math_v2(interval, interval, answer_kind=INTERVAL)
+                self.assertEqual((score.correct, score.prediction_status, score.gold_status), (True, 'ok', 'ok'))
+        for interval in (r'[2, \sqrt2]', r'(1+\sqrt2, 2)', r'(3-\sqrt5, 0)', r'(0, 1-\sqrt2)', r'(\sqrt3, -\sqrt3)',
+                         r'(1, \pi/4)', r'(\pi, 3)', r'(\sqrt2, \sqrt2)', r'[\sqrt2, \sqrt2)'):
+            with self.subTest(interval=interval):
+                score = score_math_v2(interval, '(0, 1)', answer_kind=INTERVAL)
+                self.assertEqual((score.correct, score.prediction_status), (False, 'malformed'))
+        # No exact decision procedure here: two radicals, a radical against pi, or a complex endpoint.
+        for interval in (r'(\sqrt2, \sqrt3)', r'(\sqrt2+\sqrt3, 4)', r'(\sqrt{10}, \pi)', r'(i, 2i)', r'(\pi, \pi^2)'):
+            with self.subTest(interval=interval):
+                score = score_math_v2(interval, '(0, 1)', answer_kind=INTERVAL)
+                self.assertEqual((score.correct, score.prediction_status), (False, 'unsupported'))
+
     def test_explicit_set_gold_keeps_set_meaning_unless_the_question_contradicts_it(self):
         # A plus/minus or braced gold is a finite set: a bare enumeration of it matches untyped or under a
         # declared solution set, while an interval request contradicts it and the gold fails closed.

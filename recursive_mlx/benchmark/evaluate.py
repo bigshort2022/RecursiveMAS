@@ -403,8 +403,9 @@ def evaluate(protocol_path, reports, gold_path, output, *, evaluation_plan=None)
                 "held_out_and_downstream_links": "not_established",
                 "fused_requantized": "candidate_only" if protocol.comparison == "fused" else "not_measured",
                 "matched_pytorch": "comparison_only" if protocol.comparison == "pytorch" else "not_measured",
-                "speed_claim": "not_established",
+                "speed_claim": "not_established" if protocol.claim == "speed" else "not_claimed",
             },
+            claim=protocol.claim,
         )
         if protocol.comparison == "pytorch":
             torch = runtime_anchor["runtime"]["pytorch_reference"] if runtime_anchor else None

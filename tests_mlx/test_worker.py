@@ -301,6 +301,46 @@ class OwnedWorkerTests(unittest.TestCase):
                 else:
                     self.assertEqual((code, terminal["result"]), (0, {"output": "published"}))
 
+    def test_complete_ok_terminal_wins_over_an_exit_first_seen_after_the_stop_time(self):
+        import socket
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from recursive_mlx import controller
+
+        ok = b'{"schema": 1, "type": "terminal", "status": "ok", "result": {"output": "published"}}\n'
+        failed = b'{"schema": 1, "type": "terminal", "status": "error", "error": {"code": "x"}}\n'
+        # (frame, exit code, polls before the slow one, expected). The slow poll observes the exit only after the
+        # stop time. A terminal frame already received before then is finished work; without one the deadline holds.
+        cases = ((ok, 0, 1, "ok"), (ok, 0, 0, "deadline"), (b"", 0, 1, "deadline"), (failed, 1, 1, "deadline"),
+                 (ok, 1, 1, "deadline"))
+        for frame, exit_code, quick, expected in cases:
+            with self.subTest(frame=frame, exit_code=exit_code, quick=quick):
+                stop_by = time.monotonic() + 0.3
+                polls = []
+
+                def poll(exit_code=exit_code, quick=quick):
+                    polls.append(None)
+                    if len(polls) <= quick:
+                        return None
+                    time.sleep(max(0.0, stop_by - time.monotonic()) + 0.05)
+                    return exit_code
+
+                parent, child = socket.socketpair()
+                with parent, mock.patch.object(controller, "_kill_group", return_value=-9) as kill:
+                    child.sendall(frame)
+                    child.close()
+                    process = SimpleNamespace(poll=poll, terminate=lambda: None, pid=-1)
+                    status, code, terminal = controller._exchange(
+                        process, parent, controller._Events(None), stop_by, None, 30)
+                self.assertGreaterEqual(time.monotonic(), stop_by)
+                self.assertEqual(status, expected)
+                self.assertEqual(kill.called, expected == "deadline")
+                if expected == "ok":
+                    self.assertEqual((code, terminal["result"]), (0, {"output": "published"}))
+                else:
+                    self.assertIsNone(terminal)
+
     def test_inherited_lease_survives_controller_fd_close(self):
         from recursive_mlx.admission import CapacityError, accelerator_lease
 

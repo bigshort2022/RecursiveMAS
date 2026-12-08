@@ -170,8 +170,9 @@ The Llama-3.x chat template (the critic) inserts today's date into its system pr
 same question gives a different prompt on a different day. `--chat-date "26 Jul 2024"` passes
 that date as the template's `date_string` for every role. Templates that never read
 `date_string`, such as Qwen's, are unaffected. The date is part of the run identity, so
-a run directory resumes only with the same `--chat-date`. Without the flag the template
-uses today's date, as the PyTorch reference does.
+a run directory resumes only with the same `--chat-date`.
+Without the flag the run resolves today's date once at start, as the PyTorch reference's template would, and records it in the run identity.
+Every prompt in the run uses that recorded date, and resuming on a later day is refused instead of mixing prompts from two dates.
 
 Outputs:
 - `run.json`: source/configuration/dependency/input identity.

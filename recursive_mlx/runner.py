@@ -1,5 +1,6 @@
 """Local-manifest execution; no implicit network or model acquisition."""
 
+import datetime
 import importlib.metadata
 import json
 import os
@@ -120,11 +121,19 @@ def execute_sample(roles, inner, outer, question, budget, *, style="sequential_l
             "retry_token_ids": retry_tokens, "stages": stages, "elapsed_s": time.monotonic() - started}
 
 
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _today():
+    """Today's date in the Llama-3.x date_string form, resolved once so every prompt and the identity agree."""
+    today = datetime.date.today()
+    return f"{today.day:02d} {_MONTHS[today.month - 1]} {today.year}"
+
+
 def run(args, limits, *, budget=None, on_event=None):
     preflight_budget = budget or Budget(limits)
     preflight_budget.check()
-    if args.chat_date is not None:
-        chat_date(args.chat_date)
+    date = chat_date(args.chat_date) if args.chat_date is not None else _today()
     data, root, bundle_id = validate_bundle(args.bundle, schema=2)
     if data["link_origin"] == "training_seed":
         raise ValueError("training-seed bundles cannot generate until trained links are assembled")
@@ -168,7 +177,7 @@ def run(args, limits, *, budget=None, on_event=None):
         "memory_budget_bytes": args.memory_budget_bytes,
         "memory_enforcement": "cooperative_not_os_isolation",
         "model_quality": "unqualified",
-        "chat_date": args.chat_date,
+        "chat_date": date,
         "style": style,
         "task": task,
         "choice_prompt": choice_prompt,
@@ -196,7 +205,7 @@ def run(args, limits, *, budget=None, on_event=None):
                        batch_size=batch_size, prefix_bytes=prefix_bytes) > args.memory_budget_bytes:
         raise CapacityError("weights, workspace and allocated KV exceed the inference budget")
     profile = ResolvedProfile(
-        bundle_id, identity(runtime), identity({"template": "native-v1", "date": args.chat_date, "choice_prompt": choice_prompt}),
+        bundle_id, identity(runtime), identity({"template": "native-v1", "date": date, "choice_prompt": choice_prompt}),
         style=style, task=task, cache=cache, prefill_chunk_size=chunk_size,
         batch_size=batch_size, prefix_bytes=prefix_bytes,
         decoder_policy=("greedy-eos-answer-retry-v1-compiled-selection"
@@ -220,8 +229,7 @@ def run(args, limits, *, budget=None, on_event=None):
         "eos": "tokenizer_eos_token_id",
         "answer_retry_max_new_tokens": ANSWER_RETRY_MAX_NEW_TOKENS,
         "enable_thinking": False,
-        # None: templates that read date_string (Llama-3.x) print today's date.
-        "chat_date": args.chat_date,
+        "chat_date": date,
     }
     with RunLock(output):
         receipts = Receipts(output, run_id)
@@ -293,7 +301,7 @@ def run(args, limits, *, budget=None, on_event=None):
                         continue
                     results = run_batch(
                         roles, inner, outer, [row["question"] for row in batch], budget,
-                        chat_date=args.chat_date, chunk_size=chunk_size, task=task, choice_prompt=choice_prompt,
+                        chat_date=date, chunk_size=chunk_size, task=task, choice_prompt=choice_prompt,
                         emit=lambda lane, event: (emit_sample(batch[lane], event) if batch[lane]["id"] in waiting
                                                   else check_memory()),
                     )
@@ -304,7 +312,7 @@ def run(args, limits, *, budget=None, on_event=None):
                 for row in pending:
                     result = execute_sample(
                         roles, inner, outer, row["question"], budget, emit=partial(emit_sample, row),
-                        style=style, chat_date=args.chat_date, cache=cache,
+                        style=style, chat_date=date, cache=cache,
                         compile_selection=getattr(args, "compile_selection", False), chunk_size=chunk_size,
                         stream_tokens=getattr(args, "stream_tokens", False),
                         task=task, choice_prompt=choice_prompt,

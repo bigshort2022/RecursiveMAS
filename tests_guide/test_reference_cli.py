@@ -80,6 +80,45 @@ class ReferenceCliTest(unittest.TestCase):
             self.assertEqual(result.samples[0].raw_output, "\\boxed{1}")
             self.assertIsNone(result.samples[1].pred_answer_parsed)
 
+    def test_execute_hands_each_family_its_reference_settings(self):
+        # Oracle: the pinned release runner sets choice_old_prompt=2 for sequential GPQA, and for deliberation
+        # quiet tools, the result log, and Tavily search with a fixed exhaustion file when keys are given.
+        tavily = {"search_provider": "tavily", "tavily_keys_file": "keys.txt",
+                  "tavily_exhausted_file": "/tmp/tavily_exhausted.txt", "tavily_sentinel_file": "sentinel"}
+        search = ["--tavily_keys_file", "keys.txt", "--tavily_sentinel_file", "sentinel",
+                  "--result_jsonl", "rows.jsonl"]
+        cases = (
+            ("sequential_light", "gpqa", [], {"choice_old_prompt": 2}),
+            ("sequential_scaled", "gpqa", [], {"choice_old_prompt": 2}),
+            ("sequential_light", "math500", [], {}),
+            ("mixture", "gpqa", [], {}),
+            ("distillation", "gpqa", [], {}),
+            ("deliberation", "gpqa", ["--result_jsonl", "rows.jsonl"],
+             {"quiet_tools": True, "result_jsonl": "rows.jsonl"}),
+            ("deliberation", "math500", search, {"quiet_tools": True, "result_jsonl": "rows.jsonl"}),
+            ("deliberation", "bamboogle", search, {"quiet_tools": True, "result_jsonl": "rows.jsonl", **tavily}),
+            ("deliberation", "hotpotqa", search, {"quiet_tools": True, "result_jsonl": "rows.jsonl", **tavily}),
+        )
+        family_only = {"choice_old_prompt", "quiet_tools", "result_jsonl", *tavily}
+        for style, dataset, extra, expected in cases:
+            with self.subTest(style=style, dataset=dataset):
+                received = []
+
+                def boundary(args, paths, *, dataset_loader, report):
+                    received.append(args)
+                    return "result"
+
+                module = SimpleNamespace(build_parser=lambda **_: argparse.ArgumentParser(), execute=boundary)
+                config = run.parse_args(["--style", style, "--dataset", dataset, *extra])
+                family = run.STYLE_SPECS[style]["family"]
+                paths = SimpleNamespace(style=style, family=family, dataset=dataset)
+                with patch.object(run, "_family_module", return_value=module) as chosen:
+                    self.assertEqual(run.execute(config, resolved_paths=paths), "result")
+                chosen.assert_called_once_with(family)
+                args = vars(received[0])
+                self.assertEqual({key: args[key] for key in family_only if key in args}, expected)
+                self.assertEqual((args["dataset"], args["latent_steps"]), (dataset, config.latent_length))
+
     def test_main_writes_family_transcript_to_stderr_when_the_run_fails(self):
         import contextlib
         import io
