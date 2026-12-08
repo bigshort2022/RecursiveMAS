@@ -9,7 +9,7 @@ import mlx.core as mx
 from mlx.utils import tree_flatten
 
 
-def make_bundle(root, *, style="sequential_light", width=8, families=None):
+def make_bundle(root, *, style="sequential_light", width=8, families=None, templates=None):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
@@ -47,7 +47,7 @@ def make_bundle(root, *, style="sequential_light", width=8, families=None):
         tokenizer = PreTrainedTokenizerFast(
             tokenizer_object=t, unk_token="[UNK]", eos_token="[EOS]"
         )
-        tokenizer.chat_template = "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
+        tokenizer.chat_template = (templates or {}).get(role, "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}")
         tokenizer.save_pretrained(directory)
         link = root / (role + ".safetensors")
         mx.save_safetensors(str(link), dict(tree_flatten(InnerLink(width).parameters())))
@@ -407,7 +407,7 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "chat date"):
                 run(args, limits)
 
-    def test_omitted_chat_date_is_resolved_once_and_a_resume_on_another_day_is_refused(self):
+    def test_omitted_chat_date_binds_the_run_only_when_a_template_prints_the_date(self):
         import datetime
         from types import SimpleNamespace as Clock
         from unittest.mock import patch
@@ -415,41 +415,61 @@ class RunnerTests(unittest.TestCase):
         from recursive_mlx.runner import run
         from recursive_mas.contracts import Limits
 
+        # The Llama-3.x fallback, reduced: date_string is printed, defaulting to a fixed day when absent.
+        dated = ("{%- if not date_string is defined %}{%- set date_string = '26 Jul 2024' %}{%- endif %}"
+                 "Today Date: {{ date_string }}\n{% for message in messages %}{{ message['role'] + ': ' + "
+                 "message['content'] + '\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}")
         seen = []
         chat = prompts.render_native_chat
 
         def recording(tokenizer, prompt, *, tokenize, date=None):
-            seen.append(date)
+            seen.append(chat(tokenizer, prompt, tokenize=False, date=date))
             return chat(tokenizer, prompt, tokenize=tokenize, date=date)
 
         def on(day):
-            return patch("recursive_mlx.runner.datetime", Clock(date=Clock(today=lambda: day)))
+            return patch("recursive_mlx.runner.datetime", Clock(date=Clock(today=lambda: datetime.date(2026, 12, day))))
 
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / "bundle").mkdir()
-            samples = root / "input.json"
-            samples.write_text(json.dumps([{"id": "one", "question": "What is 1+1?"},
-                                           {"id": "two", "question": "What is 2+2?"}]))
-            args = SimpleNamespace(bundle=make_bundle(root / "bundle"), input=samples, output=root / "output",
-                                   memory_budget_bytes=50000000, dry_run=True, allow_unqualified=True,
-                                   chat_date=None)
-            limits = Limits(rounds=1, max_tokens=2, max_context=256, latent_steps=1, max_samples=2)
-            with on(datetime.date(2026, 3, 5)):
-                self.assertEqual(run(args, limits)["chat_date"], "05 Mar 2026")
-            args.dry_run = False
-            with on(datetime.date(2026, 12, 6)), patch.object(prompts, "render_native_chat", recording):
-                run(args, limits)
-            # Both samples, every role: the date resolved at start, never a per-render "today".
-            self.assertEqual(seen, ["06 Dec 2026"] * 6)
-            record = json.loads((args.output / "run.json").read_text())
-            self.assertEqual(record["identity"]["chat_date"], "06 Dec 2026")
-            with on(datetime.date(2026, 12, 7)), self.assertRaisesRegex(ValueError, "resume identity mismatch"):
-                run(args, limits)
-            with on(datetime.date(2026, 12, 7)), patch("recursive_mlx.backend.load_backend",
-                                                       side_effect=AssertionError("resume must not load")):
-                args.chat_date = "06 Dec 2026"
-                self.assertEqual(run(args, limits)["resumed"], 2)
+        no_model = patch("recursive_mlx.backend.load_backend", side_effect=AssertionError("resume must not load"))
+        limits = Limits(rounds=1, max_tokens=2, max_context=256, latent_steps=1, max_samples=2)
+        for templates, recorded in ((None, None), ({"critic": dated}, "06 Dec 2026")):
+            with self.subTest(dated=templates is not None), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "bundle").mkdir()
+                samples = root / "input.json"
+                samples.write_text(json.dumps([{"id": "one", "question": "What is 1+1?"},
+                                               {"id": "two", "question": "What is 2+2?"}]))
+                args = SimpleNamespace(bundle=make_bundle(root / "bundle", templates=templates), input=samples,
+                                       output=root / "output", memory_budget_bytes=50000000, dry_run=False,
+                                       allow_unqualified=True, chat_date=None)
+                seen.clear()
+                with on(6), patch.object(prompts, "render_native_chat", recording):
+                    first = run(args, limits)
+                # planner, critic, solver for each sample, all rendered on the one resolved day.
+                self.assertEqual(len(seen), 6)
+                self.assertEqual(sum("Today Date: 06 Dec 2026" in text for text in seen), 0 if recorded is None else 2)
+                self.assertFalse(any("26 Jul 2024" in text for text in seen))
+                record = json.loads((args.output / "run.json").read_text())
+                self.assertEqual(record["identity"]["chat_date"], recorded)
+                if recorded is None:
+                    # Prompts never contain the date, so the next day resumes the identical run.
+                    with on(7), no_model:
+                        report = run(args, limits)
+                    self.assertEqual((report["resumed"], report["run_hash"]), (2, first["run_hash"]))
+                else:
+                    with on(7), self.assertRaisesRegex(ValueError, "resume identity mismatch"):
+                        run(args, limits)
+                    args.chat_date = "06 Dec 2026"
+                    with on(7), no_model:
+                        self.assertEqual(run(args, limits)["run_hash"], first["run_hash"])
+                # An explicit date is recorded for both kinds of bundle and resumes on any day.
+                args.chat_date, args.output = "26 Jul 2024", root / "explicit"
+                with on(6):
+                    explicit = run(args, limits)
+                self.assertEqual(json.loads((args.output / "run.json").read_text())["identity"]["chat_date"],
+                                 "26 Jul 2024")
+                with on(7), no_model:
+                    report = run(args, limits)
+                self.assertEqual((report["resumed"], report["run_hash"]), (2, explicit["run_hash"]))
 
     def test_chat_date_is_date_string_for_templates_that_read_it(self):
         from tokenizers import Tokenizer

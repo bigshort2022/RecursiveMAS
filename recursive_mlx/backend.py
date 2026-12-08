@@ -238,6 +238,26 @@ def legacy_rope(rope, family):
     return {"rope_theta": theta, "rope_scaling": None if scaling.get("rope_type") == "default" else scaling}
 
 
+_TOKENIZER_CONFIG = {"trust_remote_code": False, "local_files_only": True,
+                     "chat_template_type": False, "tool_parser_type": None}
+
+
+def renders_chat_date(directory):
+    """Whether the role's chat template prints its date_string, judged by rendering two different dates."""
+    from pathlib import Path
+
+    from mlx_lm.utils import load_tokenizer
+
+    from .styles import apply_chat_template
+
+    tokenizer = load_tokenizer(Path(directory), dict(_TOKENIZER_CONFIG))
+    messages = [{"role": "system", "content": "probe"}, {"role": "user", "content": "probe"}]
+    rendered = {apply_chat_template(tokenizer, messages, {"tokenize": False, "add_generation_prompt": True,
+                                                          "enable_thinking": False, "date_string": date})
+                for date in ("01 Jan 2000", "02 Feb 2001")}
+    return len(rendered) > 1
+
+
 def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role=None, budget=None):
     from pathlib import Path
 
@@ -258,8 +278,7 @@ def load_backend(directory, *, adapter_path=None, adapter_base_sha256=None, role
         overrides = legacy_rope(config["rope_parameters"], family)
     elif family == "gemma3" and isinstance(text, dict) and text.get("rope_parameters") is not None:
         overrides = {"text_config": {**text, **legacy_rope(text["rope_parameters"], family)}}
-    tokenizer_config = {"trust_remote_code": False, "local_files_only": True,
-                        "chat_template_type": False, "tool_parser_type": None}
+    tokenizer_config = dict(_TOKENIZER_CONFIG)
     if config["model_type"] == "mistral":
         from mlx_lm.utils import load_model, load_tokenizer
         from .mistral import classes

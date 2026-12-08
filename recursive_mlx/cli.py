@@ -134,7 +134,7 @@ def parser():
         "--chat-date",
         type=chat_date,
         help='date_string for every chat template, e.g. "26 Jul 2024"; without it today\'s date is '
-        "resolved once at run start and recorded in the run identity.",
+        "resolved once at run start and recorded in the run identity when a role's template prints it.",
     )
     run.add_argument("--dry-run", action="store_true")
     run.add_argument(

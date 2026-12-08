@@ -125,7 +125,7 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 
 def _today():
-    """Today's date in the Llama-3.x date_string form, resolved once so every prompt and the identity agree."""
+    """Today's date in the Llama-3.x date_string form, resolved once so every prompt in a run agrees."""
     today = datetime.date.today()
     return f"{today.day:02d} {_MONTHS[today.month - 1]} {today.year}"
 
@@ -177,7 +177,7 @@ def run(args, limits, *, budget=None, on_event=None):
         "memory_budget_bytes": args.memory_budget_bytes,
         "memory_enforcement": "cooperative_not_os_isolation",
         "model_quality": "unqualified",
-        "chat_date": date,
+        "chat_date": args.chat_date,
         "style": style,
         "task": task,
         "choice_prompt": choice_prompt,
@@ -196,6 +196,10 @@ def run(args, limits, *, budget=None, on_event=None):
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
     runtime = runtime_identity()
+    from .backend import renders_chat_date
+
+    recorded_date = date if args.chat_date is not None or any(
+        renders_chat_date(root / row["model"]) for row in data["roles"].values()) else None
     cache = getattr(args, "cache", "uncached")
     from .resources import inference_floor
 
@@ -205,7 +209,7 @@ def run(args, limits, *, budget=None, on_event=None):
                        batch_size=batch_size, prefix_bytes=prefix_bytes) > args.memory_budget_bytes:
         raise CapacityError("weights, workspace and allocated KV exceed the inference budget")
     profile = ResolvedProfile(
-        bundle_id, identity(runtime), identity({"template": "native-v1", "date": date, "choice_prompt": choice_prompt}),
+        bundle_id, identity(runtime), identity({"template": "native-v1", "date": recorded_date, "choice_prompt": choice_prompt}),
         style=style, task=task, cache=cache, prefill_chunk_size=chunk_size,
         batch_size=batch_size, prefix_bytes=prefix_bytes,
         decoder_policy=("greedy-eos-answer-retry-v1-compiled-selection"
@@ -229,7 +233,7 @@ def run(args, limits, *, budget=None, on_event=None):
         "eos": "tokenizer_eos_token_id",
         "answer_retry_max_new_tokens": ANSWER_RETRY_MAX_NEW_TOKENS,
         "enable_thinking": False,
-        "chat_date": date,
+        "chat_date": recorded_date,
     }
     with RunLock(output):
         receipts = Receipts(output, run_id)

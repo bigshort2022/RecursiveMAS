@@ -171,8 +171,10 @@ same question gives a different prompt on a different day. `--chat-date "26 Jul 
 that date as the template's `date_string` for every role. Templates that never read
 `date_string`, such as Qwen's, are unaffected. The date is part of the run identity, so
 a run directory resumes only with the same `--chat-date`.
-Without the flag the run resolves today's date once at start, as the PyTorch reference's template would, and records it in the run identity.
-Every prompt in the run uses that recorded date, and resuming on a later day is refused instead of mixing prompts from two dates.
+Without the flag the run resolves today's date once at start, as the PyTorch reference's template would, and every prompt in the run uses it.
+The run renders each role's chat template with two different dates before generating.
+If any role's output changes, the resolved date is recorded in the run identity, and resuming on a later day is refused instead of mixing prompts from two dates.
+If no template prints the date, the identity records no date, so the run resumes on any day with byte-identical prompts.
 
 Outputs:
 - `run.json`: source/configuration/dependency/input identity.
