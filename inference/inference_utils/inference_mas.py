@@ -3,14 +3,16 @@
 import argparse
 from collections.abc import Mapping
 import gc
+from dataclasses import dataclass
 import json
 import hashlib
 import importlib.util
 import os
 import random
 import re
+import sys
 import time
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # Work around broken torchvision installs in text-only eval envs.
 _ORIG_FIND_SPEC = importlib.util.find_spec
@@ -30,6 +32,9 @@ from datasets import load_dataset
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from ..load_from_repo import ResolvedMASPaths, with_checkpoint_paths
+from .inference_mas_results import ReferenceResult, discard_log, reference_result
+
 from .answer_utils import (
     compare_answers,
     ensure_choice_instruction,
@@ -45,7 +50,7 @@ from .answer_utils import (
     strip_choice_instruction_lines,
     truncate_text_chars,
 )
-from prompts import (
+from recursive_mas.prompts import (
     FEEDBACK_SLOT,
     PLANNER_SLOT,
     REFINED_SLOT,
@@ -81,7 +86,7 @@ from .eval_datasets_extra import (
     load_extra_eval_questions_and_answers,
 )
 
-from modeling import (
+from ..modeling import (
     Adapter,
     CrossModelAdapter,
     infer_inner_adapter_type_from_state_dict,
@@ -92,62 +97,17 @@ from modeling import (
 )
 
 _CHAT_TEMPLATE_IDS_FALLBACK_WARNED = False
-_GEN_TOP_K: Optional[int] = None
-_GEN_MIN_P: Optional[float] = None
-_GEN_REPETITION_PENALTY: float = 1.0
-
-# Recommended settings per (style, dataset): the default hyperparameters applied when the
-# user passes only --style and --dataset. Fields: seed, batch_size, latent_length,
-# num_recursive_rounds; temperature is included only where it is dataset-specific (lcb).
-# AIME pass@10 (num_rollouts=10) is handled in run.py. Explicit CLI flags always override
-# these, leaving other datasets unaffected.
-RELEASE_RECOMMENDED_SETTINGS: Dict[Tuple[str, str], Dict[str, float]] = {
-    # sequential_light
-    ("sequential_light", "math500"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 3},
-    ("sequential_light", "medqa"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 2},
-    ("sequential_light", "gpqa"): {"seed": 42, "batch_size": 16, "latent_length": 48, "num_recursive_rounds": 3},
-    ("sequential_light", "mbppplus"): {"seed": 42, "batch_size": 16, "latent_length": 48, "num_recursive_rounds": 3},
-    ("sequential_light", "aime25"): {"seed": 42, "batch_size": 15, "latent_length": 32, "num_recursive_rounds": 3},
-    ("sequential_light", "aime26"): {"seed": 42, "batch_size": 15, "latent_length": 32, "num_recursive_rounds": 2},
-    # sequential_scaled
-    ("sequential_scaled", "math500"): {"seed": 42, "batch_size": 16, "latent_length": 64, "num_recursive_rounds": 2},
-    ("sequential_scaled", "medqa"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 3},
-    ("sequential_scaled", "gpqa"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 2},
-    ("sequential_scaled", "mbppplus"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 3},
-    ("sequential_scaled", "aime25"): {"seed": 42, "batch_size": 15, "latent_length": 48, "num_recursive_rounds": 3},
-    ("sequential_scaled", "aime26"): {"seed": 42, "batch_size": 15, "latent_length": 64, "num_recursive_rounds": 3},
-    ("sequential_scaled", "lcb"): {"seed": 42, "batch_size": 12, "latent_length": 48, "num_recursive_rounds": 2, "temperature": 0.2},
-    # distillation
-    ("distillation", "math500"): {"seed": 42, "batch_size": 16, "latent_length": 64, "num_recursive_rounds": 3},
-    ("distillation", "medqa"): {"seed": 42, "batch_size": 16, "latent_length": 64, "num_recursive_rounds": 2},
-    ("distillation", "gpqa"): {"seed": 42, "batch_size": 16, "latent_length": 64, "num_recursive_rounds": 3},
-    ("distillation", "mbppplus"): {"seed": 42, "batch_size": 16, "latent_length": 16, "num_recursive_rounds": 2},
-    ("distillation", "aime25"): {"seed": 42, "batch_size": 15, "latent_length": 32, "num_recursive_rounds": 3},
-    ("distillation", "aime26"): {"seed": 42, "batch_size": 15, "latent_length": 32, "num_recursive_rounds": 3},
-    ("distillation", "lcb"): {"seed": 42, "batch_size": 12, "latent_length": 64, "num_recursive_rounds": 2, "temperature": 0.6},
-    # deliberation
-    ("deliberation", "math500"): {"seed": 42, "batch_size": 16, "latent_length": 16, "num_recursive_rounds": 2},
-    ("deliberation", "medqa"): {"seed": 42, "batch_size": 16, "latent_length": 16, "num_recursive_rounds": 2},
-    ("deliberation", "gpqa"): {"seed": 42, "batch_size": 16, "latent_length": 16, "num_recursive_rounds": 3},
-    ("deliberation", "mbppplus"): {"seed": 42, "batch_size": 16, "latent_length": 16, "num_recursive_rounds": 3},
-    ("deliberation", "aime25"): {"seed": 42, "batch_size": 15, "latent_length": 16, "num_recursive_rounds": 3},
-    ("deliberation", "aime26"): {"seed": 42, "batch_size": 15, "latent_length": 16, "num_recursive_rounds": 2},
-    ("deliberation", "lcb"): {"seed": 42, "batch_size": 12, "latent_length": 16, "num_recursive_rounds": 3, "temperature": 0.6},
-    ("deliberation", "bamboogle"): {"seed": 42, "batch_size": 8, "latent_length": 16, "num_recursive_rounds": 3},
-    ("deliberation", "hotpotqa"): {"seed": 42, "batch_size": 8, "latent_length": 32, "num_recursive_rounds": 2},
-    # mixture
-    ("mixture", "math500"): {"seed": 42, "batch_size": 16, "latent_length": 64, "num_recursive_rounds": 3},
-    ("mixture", "medqa"): {"seed": 42, "batch_size": 16, "latent_length": 48, "num_recursive_rounds": 2},
-    ("mixture", "gpqa"): {"seed": 42, "batch_size": 16, "latent_length": 48, "num_recursive_rounds": 3},
-    ("mixture", "mbppplus"): {"seed": 42, "batch_size": 16, "latent_length": 32, "num_recursive_rounds": 3},
-    ("mixture", "aime25"): {"seed": 42, "batch_size": 15, "latent_length": 16, "num_recursive_rounds": 3},
-    ("mixture", "aime26"): {"seed": 42, "batch_size": 15, "latent_length": 32, "num_recursive_rounds": 2},
-    ("mixture", "lcb"): {"seed": 42, "batch_size": 12, "latent_length": 16, "num_recursive_rounds": 2, "temperature": 0.2},
-}
 
 
-def get_release_recommended_settings(style: str, dataset: str) -> Optional[Dict[str, float]]:
-    return RELEASE_RECOMMENDED_SETTINGS.get((str(style).lower(), str(dataset).lower()))
+@dataclass(frozen=True)
+class GenerationOptions:
+    top_k: int = -1
+    min_p: float = -1.0
+    repetition_penalty: float = 1.0
+
+    @classmethod
+    def from_config(cls, args: argparse.Namespace) -> "GenerationOptions":
+        return cls(args.top_k, args.min_p, args.repetition_penalty)
 
 
 def resolve_dtype(dtype_str: str):
@@ -508,7 +468,8 @@ def _normalize_template_ids(tokenizer, value, max_length: Optional[int] = None) 
         if not _CHAT_TEMPLATE_IDS_FALLBACK_WARNED:
             print(
                 "[warn] apply_chat_template(tokenize=True) returned str in inference; "
-                "falling back to tokenizer(...) to get input_ids."
+                "falling back to tokenizer(...) to get input_ids.",
+                file=sys.stderr,
             )
             _CHAT_TEMPLATE_IDS_FALLBACK_WARNED = True
         fallback_max_len = max_length
@@ -685,6 +646,8 @@ def build_generation_kwargs(
     do_sample: bool,
     temperature: float,
     top_p: float,
+    *,
+    generation_options: GenerationOptions = GenerationOptions(),
 ) -> Dict[str, object]:
     pad_token_id = tokenizer.pad_token_id
     if pad_token_id is None:
@@ -698,13 +661,13 @@ def build_generation_kwargs(
     if do_sample:
         kwargs["temperature"] = temperature
         kwargs["top_p"] = top_p
-        if _GEN_TOP_K is not None:
-            kwargs["top_k"] = int(_GEN_TOP_K)
-        if _GEN_MIN_P is not None:
-            kwargs["min_p"] = float(_GEN_MIN_P)
-    # Repetition penalty is supported by HF generate and can be used for both sampled/greedy decoding.
-    if _GEN_REPETITION_PENALTY is not None and float(_GEN_REPETITION_PENALTY) > 0:
-        kwargs["repetition_penalty"] = float(_GEN_REPETITION_PENALTY)
+        if generation_options.top_k >= 0:
+            kwargs["top_k"] = int(generation_options.top_k)
+        if generation_options.min_p >= 0:
+            kwargs["min_p"] = float(generation_options.min_p)
+    # HF accepts the repetition penalty in both sampled and greedy decoding.
+    if generation_options.repetition_penalty > 0:
+        kwargs["repetition_penalty"] = float(generation_options.repetition_penalty)
     return kwargs
 
 
@@ -1022,6 +985,8 @@ def run_text_generation_stage(
     dtype: torch.dtype,
     trust_remote_code: bool,
     enable_thinking: bool,
+    *,
+    generation_options: GenerationOptions = GenerationOptions(),
 ) -> Tuple[List[str], List[str]]:
     model, tokenizer = load_agent_model_and_tokenizer(
         model_name_or_path=model_name_or_path,
@@ -1037,6 +1002,7 @@ def run_text_generation_stage(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
     )
 
     outputs: List[str] = []
@@ -1540,6 +1506,8 @@ def run_solver_latent_stage(
     enable_thinking: bool,
     task_types: Optional[Sequence[str]] = None,
     fn_names: Optional[Sequence[Optional[str]]] = None,
+    *,
+    generation_options: GenerationOptions = GenerationOptions(),
 ) -> List[str]:
     model, tokenizer = load_agent_model_and_tokenizer(
         model_name_or_path=model_name_or_path,
@@ -1586,6 +1554,7 @@ def run_solver_latent_stage(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
     )
 
     outputs: List[str] = []
@@ -1657,6 +1626,8 @@ def run_answer_retry_stage(
     temperature: float,
     top_p: float,
     max_new_tokens: int = 16,
+    *,
+    generation_options: GenerationOptions = GenerationOptions(),
 ) -> Tuple[List[str], int]:
     is_code_eval = is_code_eval_dataset(dataset_name)
     if is_code_eval:
@@ -1694,6 +1665,7 @@ def run_answer_retry_stage(
         do_sample=do_sample,
         temperature=temperature,
         top_p=top_p,
+        generation_options=generation_options,
     )
 
     updated_outputs = list(outputs)
@@ -1754,7 +1726,8 @@ def render_inputs_for_logging(
     except Exception as exc:
         print(
             f"[warn] failed to render full chat template for {agent_name} inputs: {exc}. "
-            "Falling back to raw user prompts in logs."
+            "Falling back to raw user prompts in logs.",
+            file=sys.stderr,
         )
         return list(user_prompts)
     finally:
@@ -1762,7 +1735,7 @@ def render_inputs_for_logging(
             release_resources(tokenizer)
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser(*, require_paths: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mas_shape", type=str, default="chain", choices=["chain"])
     parser.add_argument("--dataset", type=str, default="openai/gsm8k")
@@ -1795,9 +1768,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--batch_size", type=int, default=8)
 
-    parser.add_argument("--agent1_model_name_or_path", type=str, default=None)
-    parser.add_argument("--agent2_model_name_or_path", type=str, default=None)
-    parser.add_argument("--agent3_model_name_or_path", type=str, default=None)
+    parser.add_argument("--agent1_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--agent2_model_name_or_path", type=str, required=require_paths)
+    parser.add_argument("--agent3_model_name_or_path", type=str, required=require_paths)
 
     parser.add_argument("--latent_steps", type=int, default=10)
     parser.add_argument("--agent1_inner_aligner_path", type=str, default=None)
@@ -1933,13 +1906,20 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument("--solver_pre_question", type=int, default=0)
 
-    return parser.parse_args()
+    return parser
 
 
-def main() -> None:
-    args = parse_args()
+def execute(
+    config: argparse.Namespace,
+    resolved_paths: ResolvedMASPaths | None = None,
+    *,
+    dataset_loader: Callable | None = None,
+    report: Callable = discard_log,
+) -> ReferenceResult:
+    args = with_checkpoint_paths(config, resolved_paths, "sequential")
     args.method = "ours_recursive"
-    global _GEN_TOP_K, _GEN_MIN_P, _GEN_REPETITION_PENALTY
+    print = report  # Keep the legacy transcript as an explicit caller-owned sink.
+    generation_options = GenerationOptions.from_config(args)
 
     if args.mas_shape != "chain":
         raise ValueError(f"Unsupported --mas_shape: {args.mas_shape}")
@@ -1955,9 +1935,6 @@ def main() -> None:
         raise ValueError("--min_p must be >= -1.")
     if args.repetition_penalty <= 0:
         raise ValueError("--repetition_penalty must be positive.")
-    _GEN_TOP_K = args.top_k if args.top_k >= 0 else None
-    _GEN_MIN_P = args.min_p if args.min_p >= 0 else None
-    _GEN_REPETITION_PENALTY = float(args.repetition_penalty)
     if abs(float(args.presence_penalty)) > 1e-12:
         print(
             "[warn] --presence_penalty is currently ignored in this HF pipeline "
@@ -2006,7 +1983,9 @@ def main() -> None:
         outer_31_path=args.outer_31_path,
     )
 
-    dataset_name, questions, gold_answers, sample_metadata = load_eval_questions_and_answers(
+    dataset_name, questions, gold_answers, sample_metadata = (
+        dataset_loader or load_eval_questions_and_answers
+    )(
         dataset=args.dataset,
         dataset_split=args.dataset_split,
         num_samples=args.num_samples,
@@ -2213,6 +2192,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -2233,6 +2213,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -2253,6 +2234,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -2303,6 +2285,7 @@ def main() -> None:
                 do_sample=args.do_sample,
                 temperature=args.temperature,
                 top_p=args.top_p,
+                generation_options=generation_options,
                 device=device,
                 dtype=model_dtype,
                 trust_remote_code=trust_remote_code,
@@ -2323,6 +2306,7 @@ def main() -> None:
                 do_sample=args.do_sample,
                 temperature=args.temperature,
                 top_p=args.top_p,
+                generation_options=generation_options,
                 device=device,
                 dtype=model_dtype,
                 trust_remote_code=trust_remote_code,
@@ -2343,6 +2327,7 @@ def main() -> None:
                 do_sample=args.do_sample,
                 temperature=args.temperature,
                 top_p=args.top_p,
+                generation_options=generation_options,
                 device=device,
                 dtype=model_dtype,
                 trust_remote_code=trust_remote_code,
@@ -2446,6 +2431,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -2602,6 +2588,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             device=device,
             dtype=model_dtype,
             trust_remote_code=trust_remote_code,
@@ -2722,6 +2709,7 @@ def main() -> None:
             do_sample=args.do_sample,
             temperature=args.temperature,
             top_p=args.top_p,
+            generation_options=generation_options,
             max_new_tokens=ans_retry_max_new_tokens,
         )
         retry_target = "code block" if is_code_eval else "boxed/choice answer"
@@ -2830,6 +2818,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2851,6 +2840,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2872,6 +2862,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2887,6 +2878,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2908,6 +2900,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2929,6 +2922,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2947,6 +2941,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2968,6 +2963,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -2989,6 +2985,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -3007,6 +3004,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     device=device,
                     dtype=model_dtype,
                     trust_remote_code=trust_remote_code,
@@ -3027,6 +3025,7 @@ def main() -> None:
                     do_sample=args.do_sample,
                     temperature=args.temperature,
                     top_p=args.top_p,
+                    generation_options=generation_options,
                     max_new_tokens=ans_retry_max_new_tokens,
                 )
 
@@ -3320,6 +3319,16 @@ def main() -> None:
             }
             f.write(json.dumps(summary_record, ensure_ascii=False) + "\n")
         print(f"[jsonl] wrote {len(sample_records)} sample records to {result_jsonl_path}")
+    return reference_result(
+        dataset_name, questions, gold_answers, agent3_outputs_by_rollout, rollout_seeds,
+        rollout_correct_counts, pass_correct_total, math_grades=rollout_eval_math,
+        code_grades=rollout_eval_code, sample_metadata=sample_metadata,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    execute(build_parser().parse_args(argv), report=print)
+
 
 if __name__ == "__main__":
     main()

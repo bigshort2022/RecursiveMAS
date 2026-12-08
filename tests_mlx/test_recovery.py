@@ -45,6 +45,32 @@ class RecoveryTests(unittest.TestCase):
     def test_sigkill_after_receipt_replace_retains_complete_receipt(self):
         self.assert_crash_recovery("after_replace", {"text": "new"})
 
+    def test_failed_post_rename_sync_is_uncertain_until_resume(self):
+        import os
+        import stat
+        from unittest.mock import patch
+        from recursive_mlx.results import StorageUncertain
+
+        fsync = os.fsync
+
+        def fail_directory(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("directory fsync fault")
+            fsync(fd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with RunLock(tmp):
+                receipts = Receipts(tmp, {"identity": "fixture"})
+                with patch.object(os, "fsync", fail_directory):
+                    with self.assertRaises(StorageUncertain):
+                        receipts.put("one", {"text": "visible"})
+                self.assertEqual(receipts.get("one"), {"text": "visible"})
+            with RunLock(tmp):
+                resumed = Receipts(tmp, {"identity": "fixture"})
+                self.assertEqual(resumed.get("one"), {"text": "visible"})
+                with self.assertRaisesRegex(ValueError, "conflicting"):
+                    resumed.put("one", {"text": "must not overwrite"})
+
     def assert_crash_recovery(self, phase, expected):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

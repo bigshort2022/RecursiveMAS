@@ -27,20 +27,29 @@ Scaling Agent Collaboration through Recurrent Depth in Latent Space
   <video src="https://github.com/user-attachments/assets/9c09261a-c9e7-4851-8462-eeda69989b4e" controls width="300"></video>
 </p>
 
-## Apple Silicon / MLX inference preview
+## Apple Silicon / native MLX
 
-This fork includes an **experimental native MLX sequential-light backend** alongside
-(the unchanged computational path of) the PyTorch reference. It supports bounded,
-local-only inference and tiny-model parity tests; full released-checkpoint quality,
-training and other collaboration styles are **not yet qualified**.
+This fork includes an **experimental local MLX backend** alongside the independent PyTorch reference.
+It runs the sequential-light and sequential-scaled styles, plus mixture, distillation and deliberation.
+It includes an owned worker, ordinary stage-local KV, local affine conversion, and role/link training candidates.
+Batched, prefix-reuse and packed-KV (kv4/kv8) profiles are separate experimental profiles for sequential styles.
+No full-profile quality, resource, training, or speed qualification is claimed.
 
-- [CTO executive summary and valuable use cases](docs/MLX_EXECUTIVE_SUMMARY.md)
-- [Setup, tested smoke command, local bundles and resume](docs/MLX_GUIDE.md)
-- [Verification evidence and remaining gates](docs/MLX_VERIFICATION.md)
-- [Detailed port specification](docs/specs/mlx-port.md)
+- [Install, smoke, migrate a bundle, and resume](docs/MLX_PRODUCTION.md)
+- [Capabilities and unsupported combinations](docs/MLX_CAPABILITIES.md)
+- [Historical preview verification](docs/MLX_VERIFICATION.md)
 
-After installing `requirements-mlx.txt`, run `python -m recursive_mlx smoke`.
-No model download, service startup or AXI dependency is required for this synthetic check.
+After installing the native lock, run `python -m recursive_mlx smoke --cache ordinary`.
+It downloads no model, starts no service, and proves only synthetic execution.
+
+## Guided workflow
+
+The [Sequential-Light guide](docs/GUIDE.md) walks through an MLX Baseline on
+Apple Silicon, CUDA training of the RecursiveLinks, and MLX Evaluation on
+math500 and a fixed Itô calculus set. It tracks verified progress and estimates
+GPU rental costs when measured profiles are available; it never rents GPUs.
+Start with `python -m mas_guide` from this checkout. The runbook lists the
+remaining hardware and model-access gates.
 
 ## 💡 News
 

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "variant": "sequential_light",
+  "host": {
+    "name": "mini",
+    "model": "Mac16,11",
+    "chip": "Apple M4 Pro",
+    "memory_bytes": 68719476736,
+    "macos": "26.4.1",
+    "python": "3.15.2 (/opt/homebrew/bin/python3)"
+  },
+  "roles": {
+    "planner": {
+      "role": "planner",
+      "reference_repo": "RecursiveMAS/Sequential-Light-Planner-Qwen3-1.7B",
+      "reference_revision": "bbd3c3e5dc1f6691a95f2c9f97ac2d47170e6dbf",
+      "base_repo": "Qwen/Qwen3-1.7B",
+      "base_revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+      "status": "identical",
+      "only_in_reference": [],
+      "only_in_base": [],
+      "differing": [],
+      "tensor_count": 311,
+      "compared_at": "2026-11-29T10:02:14+00:00",
+      "method": "per-tensor name/dtype/shape + sha256 of raw bytes (mas_guide/devtools/backbone_identity.py)"
+    },
+    "critic": {
+      "role": "critic",
+      "reference_repo": "RecursiveMAS/Sequential-Light-Critic-Llama3.2-1B",
+      "reference_revision": "846c4e37bcefc539b906de26332b23c297500deb",
+      "base_repo": "meta-llama/Llama-3.2-1B-Instruct",
+      "base_revision": "9213176726f574b556790deb65791e0c5aa438b6",
+      "status": "blocked",
+      "reason": "meta-llama/Llama-3.2-1B-Instruct is gated (HTTP 403 for the configured HF account); accept the licence at https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct and re-run"
+    },
+    "solver": {
+      "role": "solver",
+      "reference_repo": "RecursiveMAS/Sequential-Light-Solver-Qwen2.5-Math-1.5B",
+      "reference_revision": "015b9f732cbdd0c0872ea9c030432575c4c28afd",
+      "base_repo": "Qwen/Qwen2.5-Math-1.5B-Instruct",
+      "base_revision": "aafeb0fc6f22cbf0eaeed126eff8be45b0360a35",
+      "status": "identical",
+      "method": "whole-file LFS sha256",
+      "file": "model.safetensors",
+      "size": 3087467144,
+      "sha256": "08faf1e950173bb44c11d26df28c55da7237dc55c77dbc1cbae4a5d7584540d9",
+      "source": "https://huggingface.co/api/models/<repo>/tree/<revision> lfs.oid for both repos"
+    }
+  }
+}

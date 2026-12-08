@@ -9,7 +9,7 @@ from pathlib import Path
 
 class ContractTests(unittest.TestCase):
     def test_limits_reject_unbounded_values(self):
-        from recursive_mlx.contracts import Limits
+        from recursive_mas.contracts import Limits
 
         for kwargs in (
             {"rounds": 0},
@@ -25,7 +25,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(Limits().rounds, 1)
 
     def test_cancellation_and_deadline(self):
-        from recursive_mlx.contracts import Budget, Cancelled, Limits
+        from recursive_mas.contracts import Budget, Cancelled, Limits
 
         clock = [0.0]
         b = Budget(Limits(timeout_s=1), clock=lambda: clock[0])
@@ -55,7 +55,8 @@ class ContractTests(unittest.TestCase):
                 r.get("sample")
 
     def test_receipts_reject_nonobject_results(self):
-        from recursive_mlx.results import Receipts, identity
+        from recursive_mas.contracts import identity
+        from recursive_mlx.results import Receipts
 
         with tempfile.TemporaryDirectory() as d:
             r = Receipts(d, {"bundle": "fixture"})
