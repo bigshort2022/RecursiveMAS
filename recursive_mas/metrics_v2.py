@@ -291,6 +291,10 @@ def answer_kind(question):
 
 def _unresolved(predicted, expected):
     kinds = {predicted[0], expected[0]}
+    # cot is kept as an unevaluated symbol: only an identical form is decidable, since a number
+    # or another argument may still equal it, as cot(pi/4) = 1 = cot(5pi/4).
+    if 'cot' in kinds and predicted != expected:
+        return True
     if kinds in ({'equation', 'scalar'}, {'intervals', 'membership'}):
         return True
     pair = predicted if predicted[0] == 'ordered' else expected

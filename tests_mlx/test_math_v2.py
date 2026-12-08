@@ -220,7 +220,7 @@ class ScopedMathTests(unittest.TestCase):
         # Valid single-operand forms keep their exact meaning; wrong values stay wrong.
         self.assertScores([
             (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True), (r'\cot{2x}', r'\cot(2x)', True),
-            (r'\cot(1)', r'\cot 1', True), (r'\cot 1', r'\cot 2', False),
+            (r'\cot(1)', r'\cot 1', True),
             (r'-5\%', '-1/20', True), (r'\frac{1}{2}\%', '1/200', True), (r'12\%', r'13\%', False),
             (r'-30^\circ', r'-30\text{ degrees}', True), (r'90^\circ', r'60^\circ', False),
             (r'\frac{5}{2}\text{ cm}', r'2.5\text{ cm}', True), (r'5\text{ cm}', r'8\text{ cm}', False),
@@ -241,13 +241,28 @@ class ScopedMathTests(unittest.TestCase):
                 self.assertFalse(score.correct)
                 self.assertNotEqual(score.prediction_status, 'ok')
 
+    def test_unevaluated_cot_is_refused_unless_both_sides_have_the_same_form(self):
+        # Oracle: cot(pi/4) = 1 = cot(5pi/4) and cot(pi/2) = 0 exactly, so a differing form may still be equal;
+        # the scorer never evaluates cot, so only the identical form is decidable and a mismatch is refused.
+        self.assertScores([(r'\cot(\frac{\pi}{4})', r'\cot\frac{\pi}{4}', True), (r'\cot(x^2)', r'\cot{x^2}', True)])
+        for answer, gold in ((r'\cot(\frac{\pi}{4})', '1'), (r'\cot(\frac{\pi}{4})', r'\cot(\frac{5\pi}{4})'),
+                             (r'\cot\frac{\pi}{2}', '0'), (r'\cot 1', r'\cot 2'), (r'\cot(x^2)', r'\cot x')):
+            for prediction, expected in ((answer, gold), (gold, answer)):
+                with self.subTest(prediction=prediction, gold=expected):
+                    score = score_math_v2(prediction, expected)
+                    self.assertEqual((score.correct, score.prediction_status, score.gold_status), (False, 'unsupported', 'ok'))
+        # Unevaluated sin and tan were already refused at parse time and stay so.
+        for prediction in (r'\tan(\frac{\pi}{4})', r'\sin\frac{\pi}{6}'):
+            with self.subTest(prediction=prediction):
+                self.assertEqual(score_math_v2(prediction, '1').prediction_status, 'unsupported')
+
     def test_exponents_function_arguments_and_divisors_follow_one_token_ownership(self):
         # TeX takes one token for an unbraced superscript; cot(2)^2 means (cot 2)^2, never cot 4.
         self.assertScores([
             ('2^{10}', '1024', True), ('2^(10)', '1024', True), ('x^{23}', 'x^{23}', True), ('x^2', 'x^{2}', True),
             ('3^{-2}', '1/9', True), ('3^(-2)', '1/9', True), (r'\cot(x^2)', r'\cot{x^2}', True), (r'\cot\frac{\pi}{8}', r'\cot(\pi/8)', True),
             (r'1/(2\frac{1}{2})', '2/5', True), (r'1/2 \cdot \frac{1}{2}', '1/4', True),
-            ('2^{10}', '1000', False), (r'\cot(x^2)', r'\cot x', False),
+            ('2^{10}', '1000', False),
         ])
         for answer, gold in ((r'\cot(2)^2', r'\cot 4'), (r'\cot(x)^2', r'\cot(x^2)'), (r'\cot x^2', r'\cot(x^2)'),
                              ('x^23', 'x^{23}'), ('2^10', '1024'), ('x^23', '3x^2'),
